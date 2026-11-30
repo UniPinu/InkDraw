@@ -318,6 +318,14 @@ export class Game {
     this.emitPending();
   }
 
+  /** Take the last finished stroke off the drawing (for the Titan). */
+  takeLastStroke(): ArrayBuffer | null {
+    const s = this.pending.pop();
+    this.redrawPending();
+    this.emitPending();
+    return s ? encodeStrokes([s]) : null;
+  }
+
   /** The drawing in progress, in the wire format (null if empty). */
   pendingWire(): ArrayBuffer | null {
     return this.pending.length ? encodeStrokes(this.pending) : null;

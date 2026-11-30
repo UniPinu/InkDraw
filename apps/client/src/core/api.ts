@@ -234,3 +234,36 @@ export function worldLexicon(): Promise<WorldSpecies[] | null> {
     return r.ok ? ((await r.json()) as WorldSpecies[]) : null;
   });
 }
+
+export interface CurrentPage {
+  page: {
+    id: number;
+    manifest: { theme: string; objective: string; ruleOptions: { id: string; title: string }[]; wild: { species: string }[] };
+    votes: { total: number; options: { id: string; title: string; votes: number; share: number; passes: boolean }[] };
+    myBallot: string | null;
+  } | null;
+  chronicle: { period: string; sentences: { text: string }[] } | null;
+}
+
+export function currentPage(): Promise<CurrentPage | null> {
+  return withTimeout(5000, async (signal) => {
+    const r = await authed("/v1/pages/current", { signal });
+    return r.ok ? ((await r.json()) as CurrentPage) : null;
+  });
+}
+
+export function vote(page: number, option: string): Promise<boolean> {
+  return withTimeout(5000, async (signal) => {
+    const r = await authed(`/v1/pages/${page}/vote`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ option }), signal });
+    return r.ok;
+  }).then((x) => !!x);
+}
+
+export async function giveTitanStroke(stroke: ArrayBuffer): Promise<string> {
+  const r = await withTimeout(5000, (signal) =>
+    authed("/v1/titan/stroke", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ stroke: bufferToB64(stroke) }), signal }),
+  );
+  if (!r) return "offline";
+  const v = await r.json().catch(() => ({}));
+  return r.ok ? `Given! ${v.strokesThisWeek} strokes in this week's Titan so far.` : (v.error ?? "not accepted");
+}

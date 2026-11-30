@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust tests (x86 Linux, PostgreSQL)
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: inkwild
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: inkwild
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U inkwild" --health-interval 2s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgres://inkwild@localhost:5432/inkwild
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release --workspace
+      - run: cargo run --release -p ink-sim -- bench 40
+      - run: cargo run --release -p ink-sim -- rooms 20
+
+  determinism:
+    name: Determinism matrix
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: cargo build --release -p ink-wasm --target wasm32-unknown-unknown
+      # Native (this runner's CPU) vs WASM in Node.
+      - run: node scripts/determinism.mjs 3600
+      # Native vs WASM in Chromium, Firefox and WebKit.
+      - if: matrix.os == 'ubuntu-24.04'
+        run: |
+          pnpm dlx playwright@1 install --with-deps chromium firefox webkit
+          pnpm add -w -D playwright@1
+          node scripts/determinism-browsers.mjs
+
+  client:
+    name: Client, admin and budgets
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm --filter @inkwild/admin build
+      - run: node scripts/budgets.mjs
+      - name: Steam shell smoke test
+        run: |
+          node apps/shell-steam/node_modules/electron/install.js
+          xvfb-run --auto-servernum pnpm --filter @inkwild/shell-steam smoke
+
+  supply-chain:
+    name: Supply chain
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm audit --prod --audit-level high

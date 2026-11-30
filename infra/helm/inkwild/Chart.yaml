@@ -1,0 +1,6 @@
+apiVersion: v2
+name: inkwild
+description: Inkwild's three deployables on Kubernetes - ink-api, ink-worker and ink-room (an Agones Fleet).
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

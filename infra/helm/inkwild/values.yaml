@@ -1,0 +1,41 @@
+# Images are built from infra/docker/rust.Dockerfile and pushed by CI.
+image:
+  registry: ""          # e.g. 123456789012.dkr.ecr.eu-central-1.amazonaws.com
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+# Secrets come from AWS Secrets Manager through the External Secrets Operator.
+secrets:
+  storeRef: aws-secrets-manager
+  # Keys in the "inkwild/<env>" secret: DATABASE_URL, ANTHROPIC_API_KEY,
+  # INK_TOKEN_SECRET, INK_ADMIN_TOKEN
+  remoteKey: inkwild/prod
+
+api:
+  replicas: 2
+  port: 8787
+  readerModel: claude-opus-5-5
+  resources:
+    requests: { cpu: 250m, memory: 256Mi }
+    limits: { memory: 512Mi }
+  autoscaling:
+    minReplicas: 2
+    maxReplicas: 20
+    targetCPUUtilizationPercentage: 65
+
+worker:
+  replicas: 1
+  writerModel: claude-opus-5-5
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { memory: 512Mi }
+
+room:
+  # Each ink-room process hosts many rooms (spike S3: hundreds per core).
+  port: 8788
+  fleetReplicas: 2
+  buffer: 1
+  maxReplicas: 50
+  resources:
+    requests: { cpu: "1", memory: 512Mi }
+    limits: { memory: 1Gi }

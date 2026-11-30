@@ -11,6 +11,7 @@ pub mod claude;
 pub mod glicko;
 pub mod identity;
 pub mod lexicon;
+pub mod liveops;
 pub mod render;
 pub mod store;
 pub mod store_identity;
@@ -62,6 +63,12 @@ pub fn app(state: Shared) -> Router {
         .route("/v1/admin/drawings/{hash}", get(admin::drawing_png))
         .route("/v1/admin/audit", get(admin::audit))
         .route("/v1/reports", post(admin::report))
+        .route("/v1/pages/current", get(liveops::current))
+        .route("/v1/pages/{id}/vote", post(liveops::vote))
+        .route("/v1/titan/stroke", post(liveops::titan_stroke))
+        .route("/v1/admin/drafts", get(liveops::drafts))
+        .route("/v1/admin/pages/{id}", post(liveops::decide_page))
+        .route("/v1/admin/chronicles/{id}", post(liveops::decide_chronicle))
         .layer(CorsLayer::permissive())
         .with_state(state)
 }

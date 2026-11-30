@@ -1,0 +1,66 @@
+{{- $reg := .Values.image.registry }}
+{{- $tag := .Values.image.tag }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ink-worker
+  labels: { app: ink-worker }
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels: { app: ink-worker }
+  template:
+    metadata:
+      labels: { app: ink-worker }
+    spec:
+      securityContext: { runAsNonRoot: true }
+      containers:
+        - name: ink-worker
+          image: {{ printf "%s/ink-worker:%s" $reg $tag | trimPrefix "/" }}
+          env:
+            - { name: INK_WRITER_MODEL, value: "{{ .Values.worker.writerModel }}" }
+          envFrom: [{ secretRef: { name: inkwild-secrets } }]
+          resources: {{ toYaml .Values.worker.resources | nindent 12 }}
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true }
+---
+# Room servers: an Agones Fleet. Each GameServer runs one ink-room process
+# that hosts many rooms; ink-room reports Ready and health to the sidecar.
+apiVersion: agones.dev/v1
+kind: Fleet
+metadata:
+  name: ink-room
+spec:
+  replicas: {{ .Values.room.fleetReplicas }}
+  scheduling: Packed
+  template:
+    spec:
+      ports:
+        - name: ws
+          portPolicy: Dynamic
+          containerPort: {{ .Values.room.port }}
+          protocol: TCP
+      health:
+        initialDelaySeconds: 5
+        periodSeconds: 10
+      template:
+        spec:
+          containers:
+            - name: ink-room
+              image: {{ printf "%s/ink-room:%s" $reg $tag | trimPrefix "/" }}
+              env:
+                - { name: PORT, value: "{{ .Values.room.port }}" }
+                - { name: INK_API_URL, value: "http://ink-api" }
+              resources: {{ toYaml .Values.room.resources | nindent 16 }}
+---
+apiVersion: autoscaling.agones.dev/v1
+kind: FleetAutoscaler
+metadata:
+  name: ink-room
+spec:
+  fleetName: ink-room
+  policy:
+    type: Buffer
+    buffer:
+      bufferSize: {{ .Values.room.buffer }}
+      minReplicas: {{ .Values.room.fleetReplicas }}
+      maxReplicas: {{ .Values.room.maxReplicas }}

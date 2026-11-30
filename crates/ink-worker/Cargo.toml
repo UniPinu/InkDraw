@@ -1,0 +1,25 @@
+[package]
+name = "ink-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ink-api = { path = "../ink-api" }
+ink-geom = { path = "../ink-geom" }
+ink-reader = { path = "../ink-reader" }
+anyhow = "1.0.105"
+getrandom = "0.4.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "json"] }
+tokio = { version = "1.54.1", features = ["full"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[dev-dependencies]
+axum = "0.8.9"
+base64 = "0.23.1"
+http-body-util = "0.1.5"
+tower = "0.5.3"

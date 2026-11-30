@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import nativeGolden from "./wasm/golden.json";
 import { KIND_AS_READ, KIND_CODES, type GameEvent, type KindName, type Recipe } from "./core/protocol";
-import { b64ToBuffer, discover, ensureSession, enterDuel, fetchClip, getProfile, health, renameAccount, uploadClip, worldLexicon } from "./core/api";
+import { b64ToBuffer, currentPage, discover, giveTitanStroke, vote, ensureSession, enterDuel, fetchClip, getProfile, health, renameAccount, uploadClip, worldLexicon } from "./core/api";
 import { Sim } from "./core/sim";
 import { INKS, INK_BY_NAME } from "./core/strokes";
 import { Game } from "./game/Game";
@@ -338,6 +338,15 @@ export default function App() {
           <button className="ghost" onClick={() => ui.set({ showLexicon: !ui.showLexicon, showCrew: false })} aria-expanded={ui.showLexicon}>
             Lexicon <span className="pill">{ui.lexicon.length}</span>
           </button>
+          {ui.session && (
+            <button
+              className="ghost"
+              onClick={async () => ui.set({ showPage: !ui.showPage, showCrew: false, showLexicon: false, page: ui.showPage ? ui.page : await currentPage() })}
+              aria-expanded={ui.showPage}
+            >
+              This week
+            </button>
+          )}
           <button className="ghost" onClick={() => ui.set({ showCrew: !ui.showCrew, showLexicon: false })} aria-expanded={ui.showCrew}>
             Crew {ui.crew?.status === "in" && <span className="pill">{ui.crew.players.filter((p) => p.connected).length}</span>}
           </button>
@@ -410,6 +419,62 @@ export default function App() {
               Dismiss
             </button>
           )}
+        </aside>
+      )}
+
+      {ui.showPage && (
+        <aside className="lexicon" aria-label="This week">
+          <div className="lex-head">
+            <h2>This week</h2>
+            <button className="link" onClick={() => ui.set({ showPage: false })}>
+              Close
+            </button>
+          </div>
+          {ui.page?.chronicle && (
+            <div className="chronicle">
+              {ui.page.chronicle.sentences.map((s, i) => (
+                <p key={i}>{s.text}</p>
+              ))}
+            </div>
+          )}
+          {ui.page?.page ? (
+            <>
+              <p>
+                <b>{ui.page.page.manifest.theme}</b>: {ui.page.page.manifest.objective}
+              </p>
+              <p className="muted">Vote on one rule change. It passes with 70% of the votes.</p>
+              <ul className="votes">
+                {ui.page.page.votes.options.map((o) => (
+                  <li key={o.id}>
+                    <button
+                      className={ui.page?.page?.myBallot === o.id ? "ghost on" : "ghost"}
+                      onClick={async () => {
+                        if (await vote(ui.page!.page!.id, o.id)) ui.set({ page: await currentPage() });
+                      }}
+                    >
+                      {o.title}
+                    </button>
+                    <span className="muted">
+                      {Math.round(o.share * 100)}%{o.passes ? " · passing" : ""}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p className="muted">No Page is open for voting yet.</p>
+          )}
+          <p className="muted">The Titan is drawn by everyone: one stroke each per day. Draw a stroke on the page, then give it.</p>
+          <button
+            className="ghost"
+            disabled={ui.pendingCount === 0}
+            onClick={async () => {
+              const s = game.current?.takeLastStroke();
+              if (s) ui.toast(await giveTitanStroke(s), "info");
+            }}
+          >
+            Give my last stroke to the Titan
+          </button>
         </aside>
       )}
 

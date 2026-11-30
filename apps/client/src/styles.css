@@ -650,3 +650,30 @@ html.overlay #root {
   font-family: var(--hand);
   font-size: 22px;
 }
+
+.chronicle {
+  font-family: var(--hand);
+  font-size: 20px;
+  line-height: 1.25;
+  border-left: 3px solid var(--line);
+  padding-left: 10px;
+  margin: 6px 0 12px;
+}
+.chronicle p {
+  margin: 0 0 6px;
+}
+.votes {
+  list-style: none;
+  padding: 0;
+}
+.votes li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  padding: 4px 0;
+}
+.ghost.on {
+  background: var(--ink);
+  color: var(--paper);
+}

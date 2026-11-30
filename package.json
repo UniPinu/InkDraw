@@ -8,7 +8,14 @@
     "build": "pnpm build:wasm && pnpm --filter @inkwild/client build",
     "test": "cargo test --release --workspace && pnpm build:wasm && node scripts/determinism.mjs && pnpm --filter @inkwild/client typecheck",
     "determinism": "node scripts/determinism.mjs",
-    "bench": "cargo run --release -p ink-sim -- bench 40"
+    "bench": "cargo run --release -p ink-sim -- bench 40",
+    "db": "node scripts/dev-db.mjs",
+    "dev:api": "cargo run -p ink-api",
+    "dev:room": "cargo run -p ink-room",
+    "dev:worker": "cargo run -p ink-worker",
+    "dev:admin": "pnpm --filter @inkwild/admin dev",
+    "budgets": "node scripts/budgets.mjs",
+    "steam:smoke": "pnpm --filter @inkwild/shell-steam smoke"
   },
   "packageManager": "pnpm@10.8.1"
 }

@@ -1,0 +1,65 @@
+{{- $img := printf "%s/ink-api:%s" .Values.image.registry .Values.image.tag | trimPrefix "/" }}
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: inkwild-secrets
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: {{ .Values.secrets.storeRef }}
+  target:
+    name: inkwild-secrets
+  dataFrom:
+    - extract:
+        key: {{ .Values.secrets.remoteKey }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ink-api
+  labels: { app: ink-api }
+spec:
+  replicas: {{ .Values.api.replicas }}
+  selector:
+    matchLabels: { app: ink-api }
+  template:
+    metadata:
+      labels: { app: ink-api }
+    spec:
+      securityContext: { runAsNonRoot: true }
+      containers:
+        - name: ink-api
+          image: {{ $img }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports: [{ containerPort: {{ .Values.api.port }}, name: http }]
+          env:
+            - { name: PORT, value: "{{ .Values.api.port }}" }
+            - { name: INK_READER_MODEL, value: "{{ .Values.api.readerModel }}" }
+          envFrom: [{ secretRef: { name: inkwild-secrets } }]
+          readinessProbe: { httpGet: { path: /v1/health, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /v1/health, port: http }, periodSeconds: 15 }
+          resources: {{ toYaml .Values.api.resources | nindent 12 }}
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ink-api
+spec:
+  selector: { app: ink-api }
+  ports: [{ port: 80, targetPort: http, name: http }]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: ink-api
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: ink-api }
+  minReplicas: {{ .Values.api.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.api.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: {{ .Values.api.autoscaling.targetCPUUtilizationPercentage }} }

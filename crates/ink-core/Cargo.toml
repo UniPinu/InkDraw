@@ -3,6 +3,7 @@ name = "ink-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 
 [dependencies]
 ink-geom = { path = "../ink-geom" }

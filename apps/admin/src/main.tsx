@@ -16,6 +16,11 @@ interface Review {
   categories: string[];
 }
 
+interface Drafts {
+  pages: { id: number; manifest: Record<string, unknown> }[];
+  chronicles: { id: number; period: string; source: string; facts: { id: string; text: string }[]; sentences: { text: string; facts: string[] }[] }[];
+}
+
 interface AuditEntry {
   id?: number;
   actor: string;
@@ -50,7 +55,8 @@ function useSession() {
 
 function App() {
   const { token, actor, save } = useSession();
-  const [tab, setTab] = useState<"queue" | "audit">("queue");
+  const [tab, setTab] = useState<"queue" | "drafts" | "audit">("queue");
+  const [drafts, setDrafts] = useState<Drafts | null>(null);
   const [queue, setQueue] = useState<Review[] | null>(null);
   const [audit, setAudit] = useState<AuditEntry[] | null>(null);
   const [error, setError] = useState("");
@@ -75,6 +81,8 @@ function App() {
     try {
       setQueue(await (await api("/v1/admin/reviews")).json());
       setAudit(await (await api("/v1/admin/audit")).json());
+      const d = await api("/v1/admin/drafts");
+      setDrafts(d.ok ? await d.json() : { pages: [], chronicles: [] });
     } catch {
       setQueue(null);
     }
@@ -120,6 +128,9 @@ function App() {
           <button className={tab === "queue" ? "on" : ""} onClick={() => setTab("queue")}>
             Review queue {queue ? `(${queue.length})` : ""}
           </button>
+          <button className={tab === "drafts" ? "on" : ""} onClick={() => setTab("drafts")}>
+            Drafts {drafts ? `(${drafts.pages.length + drafts.chronicles.length})` : ""}
+          </button>
           <button className={tab === "audit" ? "on" : ""} onClick={() => setTab("audit")}>
             Audit log
           </button>
@@ -127,7 +138,47 @@ function App() {
           <button onClick={() => save("", actor)}>Sign out</button>
         </nav>
       </header>
-      {tab === "queue" ? (
+      {tab === "drafts" ? (
+        <section className="grid">
+          {drafts && drafts.pages.length + drafts.chronicles.length === 0 && <p className="muted">No drafts. The Director and Chronicler write here; nothing publishes until you approve it.</p>}
+          {drafts?.pages.map((p) => (
+            <article className="card" key={`p${p.id}`}>
+              <div className="meta">
+                <span className="tag">Page manifest #{p.id}</span>
+                <span className="tag">{String(p.manifest.source)}</span>
+              </div>
+              <p>
+                <b>{String(p.manifest.theme)}</b>: {String(p.manifest.objective)}
+              </p>
+              <p className="muted">Wild: {(p.manifest.wild as { species: string }[]).map((w) => w.species).join(", ") || "none"}</p>
+              <p className="muted">Vote: {(p.manifest.ruleOptions as { title: string; change: { key: string; change: string } }[]).map((o) => `${o.title} (${o.change.key} ${o.change.change})`).join(" · ")}</p>
+              <Decide path={`/v1/admin/pages/${p.id}`} api={api} onDone={() => void load()} />
+            </article>
+          ))}
+          {drafts?.chronicles.map((c) => (
+            <article className="card" key={`c${c.id}`}>
+              <div className="meta">
+                <span className="tag">Chronicle {c.period}</span>
+                <span className="tag">{c.source}</span>
+              </div>
+              {c.sentences.map((s, i) => (
+                <p key={i}>
+                  {s.text} <span className="muted">[{s.facts.join(", ")}]</span>
+                </p>
+              ))}
+              <details>
+                <summary className="muted">Facts</summary>
+                {c.facts.map((f) => (
+                  <p key={f.id} className="muted">
+                    {f.id}: {f.text}
+                  </p>
+                ))}
+              </details>
+              <Decide path={`/v1/admin/chronicles/${c.id}`} api={api} onDone={() => void load()} />
+            </article>
+          ))}
+        </section>
+      ) : tab === "queue" ? (
         <section className="grid">
           {queue?.length === 0 && <p className="muted">Nothing waiting. The Guardian and players will send contested drawings here.</p>}
           {queue?.map((r) => (
@@ -161,6 +212,26 @@ function App() {
         </table>
       )}
     </main>
+  );
+}
+
+function Decide({ path, api, onDone }: { path: string; api: (p: string, i?: RequestInit) => Promise<Response>; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const go = async (approve: boolean) => {
+    setBusy(true);
+    await api(path, { method: "POST", body: JSON.stringify({ approve }) }).catch(() => {});
+    setBusy(false);
+    onDone();
+  };
+  return (
+    <div className="row">
+      <button disabled={busy} className="danger" onClick={() => void go(false)}>
+        Reject
+      </button>
+      <button disabled={busy} onClick={() => void go(true)}>
+        Approve and publish
+      </button>
+    </div>
   );
 }
 
