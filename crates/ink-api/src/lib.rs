@@ -7,8 +7,12 @@
 
 pub mod arena;
 pub mod claude;
+pub mod glicko;
+pub mod identity;
+pub mod lexicon;
 pub mod render;
 pub mod store;
+pub mod store_identity;
 pub mod vision;
 
 use std::sync::Arc;
@@ -47,6 +51,11 @@ pub fn app(state: Shared) -> Router {
         .route("/v1/clips", post(arena::create_clip))
         .route("/v1/clips/{id}", get(arena::get_clip))
         .route("/v1/duels", post(arena::enter_duel))
+        .route("/v1/accounts/guest", post(identity::create_guest))
+        .route("/v1/auth/refresh", post(identity::refresh))
+        .route("/v1/me", get(identity::me).patch(identity::rename))
+        .route("/v1/lexicon", get(lexicon::list))
+        .route("/v1/lexicon/discover", post(lexicon::discover))
         .route("/v1/admin/reviews", get(reviews))
         .layer(CorsLayer::permissive())
         .with_state(state)

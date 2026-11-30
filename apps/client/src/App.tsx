@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import nativeGolden from "./wasm/golden.json";
 import { KIND_AS_READ, KIND_CODES, type GameEvent, type KindName, type Recipe } from "./core/protocol";
-import { b64ToBuffer, enterDuel, fetchClip, health, uploadClip } from "./core/api";
+import { b64ToBuffer, discover, ensureSession, enterDuel, fetchClip, getProfile, health, renameAccount, uploadClip, worldLexicon } from "./core/api";
 import { Sim } from "./core/sim";
 import { INKS, INK_BY_NAME } from "./core/strokes";
 import { Game } from "./game/Game";
@@ -61,7 +61,14 @@ export default function App() {
         const o = st().override;
         return o ? KIND_CODES[o] : KIND_AS_READ;
       },
-      onSpawned: (r) => {
+      onSpawned: (r, strokes) => {
+        // The world Lexicon decides first discoveries when we're online.
+        if (st().session && r.recipe.kind === "creature") {
+          void discover(strokes).then((w) => {
+            if (w?.recorded && w.first) st().toast(`World first! You discovered ${w.species}`, "good");
+            else if (w?.recorded && w.firstBy) st().toast(`${w.species}: first discovered by ${w.firstBy}`, "info");
+          });
+        }
         const first = st().discover({
           signature: r.recipe.signature,
           species: r.recipe.species,
@@ -69,7 +76,7 @@ export default function App() {
           ink: r.recipe.ink,
           marks: describe(r.recipe).join(", "),
         });
-        if (first) st().toast(`First discovery: ${r.recipe.species}!`, "good");
+        if (first && !st().session) st().toast(`First discovery: ${r.recipe.species}!`, "good");
         else st().toast(r.recipe.kind === "creature" ? `${r.recipe.species} came alive` : `${r.recipe.species} placed`, "info");
       },
       onSpawnFailed: (r) => {
@@ -88,7 +95,12 @@ export default function App() {
       if (d) st().set({ duel: { ...d, phase: "done", outcome } });
     };
     let alive = true;
-    void health().then((h) => st().set({ api: h ? { online: true, reader: h.reader, model: h.model } : { online: false, reader: "on-device", model: null } }));
+    void health().then(async (h) => {
+      st().set({ api: h ? { online: true, reader: h.reader, model: h.model } : { online: false, reader: "on-device", model: null } });
+      if (h && (await ensureSession(st().playerName))) {
+        st().set({ session: true, profile: await getProfile() });
+      }
+    });
     g.init().then(() => {
       if (!alive) return;
       const seed = pageSeed();
@@ -398,8 +410,20 @@ export default function App() {
                     ui.set({ playerName: e.target.value });
                     saveName(e.target.value);
                   }}
+                  onBlur={async (e) => {
+                    if (!ui.session) return;
+                    const r = await renameAccount(e.target.value);
+                    if (r.error) ui.toast(`Name not saved: ${r.error}`, "warn");
+                    else ui.set({ profile: await getProfile() });
+                  }}
                 />
               </label>
+              {ui.profile && (
+                <p className="muted">
+                  Duel rating {ui.profile.rating.rating} ({ui.profile.rating.games} duels) · {ui.profile.firstDiscoveries} world firsts
+                  {Object.entries(ui.profile.xp).map(([ink, x]) => ` · ${ink} lv ${x.level}`)}
+                </p>
+              )}
               <button className="primary small" onClick={() => joinCrew("new")}>
                 Start a crew room
               </button>
@@ -463,11 +487,41 @@ export default function App() {
         <aside className="lexicon" aria-label="Lexicon">
           <div className="lex-head">
             <h2>Lexicon</h2>
+            {ui.session && (
+              <div className="seg tabs" role="tablist">
+                <button role="tab" aria-selected={ui.lexTab === "mine"} className={ui.lexTab === "mine" ? "on" : ""} onClick={() => ui.set({ lexTab: "mine" })}>
+                  Mine
+                </button>
+                <button
+                  role="tab"
+                  aria-selected={ui.lexTab === "world"}
+                  className={ui.lexTab === "world" ? "on" : ""}
+                  onClick={async () => ui.set({ lexTab: "world", world: await worldLexicon() })}
+                >
+                  World
+                </button>
+              </div>
+            )}
             <button className="link" onClick={() => ui.set({ showLexicon: false })} aria-label="Close Lexicon">
               Close
             </button>
           </div>
-          {ui.lexicon.length === 0 ? (
+          {ui.lexTab === "world" ? (
+            <ul>
+              {(ui.world ?? []).map((l) => (
+                <li key={l.signature}>
+                  <span className="ink-dot" style={{ background: INK_BY_NAME[l.ink as keyof typeof INK_BY_NAME]?.css ?? "#888" }} />
+                  <div>
+                    <div className="species">{l.species}</div>
+                    <div className="muted">
+                      {l.marks || l.kind} · first by {l.firstBy ?? "someone"} · seen {l.sightings}×
+                    </div>
+                  </div>
+                </li>
+              ))}
+              {ui.world?.length === 0 && <p className="muted">Nobody has discovered anything yet. Be the first.</p>}
+            </ul>
+          ) : ui.lexicon.length === 0 ? (
             <p className="muted">Species you discover are recorded here. Draw a creature to make your first discovery.</p>
           ) : (
             <ul>
@@ -607,6 +661,11 @@ function DuelPanel({ onSend, onLeave }: { onSend: () => void; onLeave: () => voi
       <div className="muted">
         {info.you.species} {Math.round(o.hp[0] * 100)}% · {info.opponent.species} {Math.round(o.hp[1] * 100)}% · {(o.ticks / 60).toFixed(1)} s
       </div>
+      {info.ladder && (
+        <p className="muted">
+          Rating {info.ladder.before} → <b>{info.ladder.after}</b> · +{info.ladder.xp.gained} {info.ladder.xp.ink} XP
+        </p>
+      )}
       <p className={verified ? "ok" : "bad"}>
         {verified ? "✓ Replayed here exactly as the server decided" : `✗ This replay differs from the server's (${o.hash.slice(0, 8)} vs ${info.result.hash.slice(0, 8)})`}
       </p>

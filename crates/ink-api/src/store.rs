@@ -43,6 +43,8 @@ pub struct DuelRow {
 
 #[derive(Default)]
 pub struct Mem {
+    pub(crate) identity: crate::store_identity::MemIdentity,
+    pub(crate) entry_accounts: BTreeMap<i64, i64>,
     clips: BTreeMap<String, Clip>,
     entries: Vec<(i64, i64, String)>,
     duels: BTreeMap<String, DuelRow>,

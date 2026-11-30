@@ -28,6 +28,7 @@ hex = "0.4.3"
 getrandom = "0.4.3"
 
 [dev-dependencies]
+futures-util = "0.3.34"
 http-body-util = "0.1.5"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres"] }
 tower = "0.5.3"

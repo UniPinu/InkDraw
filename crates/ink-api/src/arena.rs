@@ -21,6 +21,8 @@ use serde_json::{json, Value};
 
 use crate::store::{Clip, DuelRow, Store};
 use crate::vision::VISION_READER_VERSION;
+use crate::glicko::{self, Rating};
+use crate::identity::MaybeAuth;
 use crate::{bad, stored, ApiError, Shared};
 
 /// Clips are 15-second windows; allow a little slack for timing.
@@ -97,7 +99,7 @@ pub struct DuelReq {
 /// POST /v1/duels — send a fighter to the arena. The opponent is a recent
 /// fighter drawn by someone else (or a wild one when the arena is empty); the
 /// server simulates the fight and records the verdict.
-pub async fn enter_duel(State(s): State<Shared>, Json(req): Json<DuelReq>) -> Result<Json<Value>, ApiError> {
+pub async fn enter_duel(State(s): State<Shared>, MaybeAuth(me): MaybeAuth, Json(req): Json<DuelReq>) -> Result<Json<Value>, ApiError> {
     let wire = B64.decode(req.strokes.as_bytes()).map_err(|_| bad("strokes must be base64"))?;
     let strokes = decode_strokes(&wire).map_err(|e| bad(format!("strokes: {e:?}")))?;
     if ink_core::World::cost_of(&strokes) > ink_core::balance::ECONOMY_CANVAS_CAP as u64 {
@@ -108,7 +110,14 @@ pub async fn enter_duel(State(s): State<Shared>, Json(req): Json<DuelReq>) -> Re
         return Err(ApiError(StatusCode::FORBIDDEN, "this drawing can't enter the arena".into()));
     };
     let my_hash = canonical_hash(&strokes);
+    let name = match me {
+        Some(id) => s.store.get_account(id).await?.map(|a| a.name).unwrap_or(name),
+        None => name,
+    };
     let my_entry = s.store.add_duel_entry(my_hash, &name, None).await?;
+    if let Some(id) = me {
+        s.store.set_entry_account(my_entry, id).await?;
+    }
 
     // Opponent: a random recent fighter from someone else, or a wild one.
     let pool = s.store.recent_entries(my_hash).await?;
@@ -129,6 +138,7 @@ pub async fn enter_duel(State(s): State<Shared>, Json(req): Json<DuelReq>) -> Re
     let b = Fighter { strokes: opp_strokes, recipe: theirs.clone() };
     let (result, log) = tokio::task::spawn_blocking(move || duel::run(seed as u64, &a, &b)).await.map_err(|e| anyhow::anyhow!(e))?;
 
+    let ladder = rate(&s.store, me, opp_entry, result.winner, &mine, &theirs).await?;
     let clip_id = random_id();
     s.store
         .put_clip(&clip_id, &Clip { log: log.encode(), start: 0, end: result.ticks as i32, mode: "arena".into() })
@@ -154,6 +164,7 @@ pub async fn enter_duel(State(s): State<Shared>, Json(req): Json<DuelReq>) -> Re
         "clipId": clip_id,
         "you": { "name": name, "strokes": req.strokes, "recipeBin": B64.encode(mine.encode()), "species": mine.species_name() },
         "opponent": { "name": opp_name, "strokes": B64.encode(&opp_wire), "recipeBin": B64.encode(theirs.encode()), "species": theirs.species_name() },
+        "ladder": ladder,
         "result": {
             "winner": result.winner,
             "ticks": result.ticks,
@@ -166,4 +177,51 @@ pub async fn enter_duel(State(s): State<Shared>, Json(req): Json<DuelReq>) -> Re
 /// The arena's resident fighter when nobody else has entered yet.
 fn wild() -> Vec<u8> {
     encode_strokes(&ink_reader::samples::bird(Ink::Graphite, 1000, 1000))
+}
+
+/// The wild fighter's fixed rating.
+const WILD: Rating = Rating { rating: 1500.0, rd: 50.0, vol: 0.06 };
+const XP_WIN: i64 = 30;
+const XP_DRAW: i64 = 15;
+const XP_LOSS: i64 = 5;
+
+/// Update Glicko-2 ratings and XP for the signed-in players in a duel. Only
+/// server-simulated results reach here.
+async fn rate(store: &Store, me: Option<i64>, opp_entry: Option<i64>, winner: Option<u8>, mine: &Recipe, theirs: &Recipe) -> anyhow::Result<Value> {
+    let Some(me) = me else { return Ok(Value::Null) };
+    let opp = match opp_entry {
+        Some(e) => store.entry_account(e).await?.filter(|a| *a != me),
+        None => None,
+    };
+    let score = |side: u8| match winner {
+        None => 0.5,
+        Some(w) if w == side => 1.0,
+        Some(_) => 0.0,
+    };
+    let (my_r, my_games) = store.get_rating(me).await?;
+    let (opp_r, opp_games) = match opp {
+        Some(o) => store.get_rating(o).await?,
+        None => (WILD, 0),
+    };
+    let my_new = glicko::update(my_r, &[(opp_r, score(0))]);
+    store.put_rating(me, my_new, my_games + 1).await?;
+    if let Some(o) = opp {
+        store.put_rating(o, glicko::update(opp_r, &[(my_r, score(1))]), opp_games + 1).await?;
+    }
+    let xp = |side: u8| match winner {
+        None => XP_DRAW,
+        Some(w) if w == side => XP_WIN,
+        Some(_) => XP_LOSS,
+    };
+    store.add_xp(me, mine.ink.name(), xp(0)).await?;
+    if let Some(o) = opp {
+        store.add_xp(o, theirs.ink.name(), xp(1)).await?;
+    }
+    Ok(json!({
+        "before": my_r.rating.round(),
+        "after": my_new.rating.round(),
+        "rd": my_new.rd.round(),
+        "xp": { "ink": mine.ink.name(), "gained": xp(0) },
+        "opponentRated": opp.is_some(),
+    }))
 }

@@ -44,7 +44,7 @@ export interface GameHooks {
   onBlocked(): void;
   onDryProgress(p: number): void;
   getOverride(): number;
-  onSpawned(r: Extract<SpawnResult, { ok: true }>): void;
+  onSpawned(r: Extract<SpawnResult, { ok: true }>, strokes: ArrayBuffer): void;
   onSpawnFailed(r: Extract<SpawnResult, { ok: false }>): void;
   onStats(s: { tick: number; hash: string; fps: number; entities: number; ink: number }): void;
   onEvents(ev: (GameEvent & { name?: string })[]): void;
@@ -408,7 +408,7 @@ export class Game {
       this.redrawPending();
       this.emitPending();
       this.hooks.onReading({ cost: result.cost, recipe: result.recipe }, false, sr && override === KIND_AS_READ ? sr.source : "on-device");
-      this.hooks.onSpawned(result);
+      this.hooks.onSpawned(result, encodeStrokes(strokes));
     } else {
       this.hooks.onReading(reading, false);
       this.hooks.onSpawnFailed(result);
@@ -598,7 +598,7 @@ export class Game {
         const strokes: PendingStroke[] = mine ?? decodeStrokes(m.strokes).map((s) => ({ ...s, disp: s.pts, width: BASE_WIDTH }));
         if (this.views.has(m.id)) return;
         this.createView({ id: m.id, origin: m.origin, recipe }, strokes);
-        if (mine) this.hooks.onSpawned({ ok: true, id: m.id, cost: 0, origin: m.origin, recipe });
+        if (mine) this.hooks.onSpawned({ ok: true, id: m.id, cost: 0, origin: m.origin, recipe }, encodeStrokes(mine));
       },
       onPlayers: h.onPlayers,
       onInk: (micro) => {

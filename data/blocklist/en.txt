@@ -1,0 +1,14 @@
+# Display-name blocklist (English). One term per line; matching is
+# case-insensitive after folding look-alike characters (0->o, 1->i, 3->e,
+# 4/@->a, 5/$->s, 7->t) and dropping punctuation. Extend per language under
+# data/blocklist/<lang>.txt. Contested cases go to the moderation console.
+fuck
+shit
+cunt
+bitch
+whore
+slut
+nazi
+hitler
+rape
+porn

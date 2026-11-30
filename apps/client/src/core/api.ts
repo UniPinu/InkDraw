@@ -80,17 +80,13 @@ export interface DuelResponse {
   you: DuelFighter;
   opponent: DuelFighter;
   result: { winner: 0 | 1 | null; ticks: number; hash: string; hp: [number, number] };
+  ladder: { before: number; after: number; rd: number; xp: { ink: string; gained: number }; opponentRated: boolean } | null;
 }
 
 /** Send a fighter to the arena; the server picks an opponent and decides the duel. */
 export function enterDuel(name: string, strokes: ArrayBuffer): Promise<DuelResponse | null> {
   return withTimeout(15000, async (signal) => {
-    const r = await fetch(`${API_BASE}/v1/duels`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name, strokes: bufferToB64(strokes) }),
-      signal,
-    });
+    const r = await authed(`/v1/duels`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name, strokes: bufferToB64(strokes) }), signal });
     return r.ok ? ((await r.json()) as DuelResponse) : null;
   });
 }
@@ -106,5 +102,135 @@ export function fetchClip(id: string): Promise<ArrayBuffer | null> {
   return withTimeout(10000, async (signal) => {
     const r = await fetch(`${API_BASE}/v1/clips/${encodeURIComponent(id)}`, { signal });
     return r.ok ? await r.arrayBuffer() : null;
+  });
+}
+
+// ---------------------------------------------------------------- session
+// A guest account is created silently the first time the API is reachable.
+// The refresh token lives in localStorage and rotates on every use; the
+// short-lived access token lives only in memory.
+
+const REFRESH_KEY = "inkwild.refresh";
+let access: string | null = null;
+let refreshing: Promise<boolean> | null = null;
+
+function loadRefresh(): string | null {
+  try {
+    return localStorage.getItem(REFRESH_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveRefresh(t: string | null) {
+  try {
+    if (t) localStorage.setItem(REFRESH_KEY, t);
+    else localStorage.removeItem(REFRESH_KEY);
+  } catch {
+    /* storage blocked: the session lasts until reload */
+  }
+}
+
+export interface Account {
+  id: number;
+  name: string;
+  kind: string;
+}
+
+async function refreshSession(): Promise<boolean> {
+  const rt = loadRefresh();
+  if (!rt) return false;
+  const r = await fetch(`${API_BASE}/v1/auth/refresh`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ refreshToken: rt }) });
+  if (!r.ok) {
+    saveRefresh(null);
+    return false;
+  }
+  const v = await r.json();
+  access = v.accessToken;
+  saveRefresh(v.refreshToken);
+  return true;
+}
+
+/** Make sure there is a session: refresh the stored one, or create a guest. */
+export async function ensureSession(name: string): Promise<boolean> {
+  if (!API_BASE) return false;
+  if (access) return true;
+  refreshing ??= (async () => {
+    try {
+      if (await refreshSession()) return true;
+      const r = await fetch(`${API_BASE}/v1/accounts/guest`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) });
+      if (!r.ok) return false;
+      const v = await r.json();
+      access = v.accessToken;
+      saveRefresh(v.refreshToken);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      refreshing = null;
+    }
+  })();
+  return refreshing;
+}
+
+/** fetch with the access token; on 401 refresh once and retry. */
+async function authed(path: string, init: RequestInit = {}): Promise<Response> {
+  const go = () => fetch(`${API_BASE}${path}`, { ...init, headers: { ...(init.headers ?? {}), ...(access ? { authorization: `Bearer ${access}` } : {}) } });
+  let r = await go();
+  if (r.status === 401 && loadRefresh()) {
+    access = null;
+    if (await refreshSession()) r = await go();
+  }
+  return r;
+}
+
+export interface Profile {
+  id: number;
+  name: string;
+  rating: { rating: number; rd: number; games: number };
+  xp: Record<string, { xp: number; level: number }>;
+  firstDiscoveries: number;
+}
+
+export function getProfile(): Promise<Profile | null> {
+  return withTimeout(5000, async (signal) => {
+    const r = await authed("/v1/me", { signal });
+    return r.ok ? ((await r.json()) as Profile) : null;
+  });
+}
+
+/** Rename; resolves to the accepted name, or an error message. */
+export async function renameAccount(name: string): Promise<{ name?: string; error?: string }> {
+  const r = await withTimeout(5000, (signal) => authed("/v1/me", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }), signal }));
+  if (!r) return { error: "offline" };
+  const v = await r.json().catch(() => ({}));
+  return r.ok ? { name: v.name } : { error: v.error ?? "rejected" };
+}
+
+export interface WorldSpecies {
+  signature: string;
+  species: string;
+  kind: string;
+  ink: string;
+  marks: string;
+  firstBy: string | null;
+  sightings: number;
+  discoveredAt: string;
+  first?: boolean;
+  recorded?: boolean;
+}
+
+/** Record a sighting in the world Lexicon. */
+export function discover(strokes: ArrayBuffer): Promise<WorldSpecies | null> {
+  return withTimeout(8000, async (signal) => {
+    const r = await authed("/v1/lexicon/discover", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ strokes: bufferToB64(strokes) }), signal });
+    return r.ok ? ((await r.json()) as WorldSpecies) : null;
+  });
+}
+
+export function worldLexicon(): Promise<WorldSpecies[] | null> {
+  return withTimeout(5000, async (signal) => {
+    const r = await fetch(`${API_BASE}/v1/lexicon?limit=50`, { signal });
+    return r.ok ? ((await r.json()) as WorldSpecies[]) : null;
   });
 }

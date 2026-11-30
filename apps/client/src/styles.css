@@ -624,3 +624,11 @@ kbd {
 .duel-result .bad {
   font-size: 13px;
 }
+
+.seg.tabs {
+  width: auto;
+  font-size: 12px;
+}
+.seg.tabs button {
+  padding: 3px 10px;
+}
