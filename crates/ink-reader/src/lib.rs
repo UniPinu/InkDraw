@@ -439,6 +439,321 @@ fn avg_of(marks: &[Mark], k: MarkKind) -> Option<P> {
     Some(P::new((v.iter().map(|p| p.x as i32).sum::<i32>() / n) as i16, (v.iter().map(|p| p.y as i32).sum::<i32>() / n) as i16))
 }
 
+// ---------------------------------------------------------------------------
+// Assignments: the strict schema a vision Reader answers in. The model only
+// says which strokes form which Mark; anchors, tips and sizes are always
+// computed here from the geometry, so a reading can't invent coordinates.
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssignedMark {
+    pub kind: MarkKind,
+    pub strokes: Vec<u16>,
+    /// Index into the assignment's marks; `None` only for the body.
+    pub parent: Option<u16>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Assignment {
+    pub kind: Kind,
+    pub facing: i8,
+    pub confidence: u8,
+    pub marks: Vec<AssignedMark>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ValidationError {
+    StrokeOutOfRange(u16),
+    StrokeUsedTwice(u16),
+    NoBody,
+    TwoBodies,
+    BadParent(usize),
+    EmptyMark(usize),
+    Detached { mark: usize, kind: &'static str },
+    LegNotDownward(usize),
+    RopeNeedsOneStroke,
+}
+
+impl std::fmt::Display for ValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl MarkKind {
+    pub fn from_name(s: &str) -> Option<MarkKind> {
+        Some(match s {
+            "body" => MarkKind::Body,
+            "head" => MarkKind::Head,
+            "eye" => MarkKind::Eye,
+            "leg" => MarkKind::Leg,
+            "wing" => MarkKind::Wing,
+            "tail" => MarkKind::Tail,
+            "spike" => MarkKind::Spike,
+            _ => return None,
+        })
+    }
+    fn from_u8(v: u8) -> Option<MarkKind> {
+        [MarkKind::Body, MarkKind::Head, MarkKind::Eye, MarkKind::Leg, MarkKind::Wing, MarkKind::Tail, MarkKind::Spike]
+            .get(v as usize)
+            .copied()
+    }
+}
+
+impl Kind {
+    pub fn from_name(s: &str) -> Option<Kind> {
+        Some(match s {
+            "creature" => Kind::Creature,
+            "rigid" => Kind::Rigid,
+            "rope" => Kind::Rope,
+            "boulder" => Kind::Boulder,
+            _ => return None,
+        })
+    }
+}
+
+/// Turn an assignment into a recipe, validating it against the strokes.
+/// Strokes the assignment leaves out ride on the body as decoration.
+pub fn recipe_from_assignment(strokes: &[Stroke], a: &Assignment, reader_version: u16) -> Result<Recipe, ValidationError> {
+    let n = strokes.len();
+    let infos: Vec<StrokeInfo> = strokes.iter().map(|s| stroke_info(&s.pts)).collect();
+    let ink = dominant_ink(strokes, &infos);
+    let hash = ink_geom::canonical_hash(strokes);
+    let facing = if a.facing < 0 { -1 } else { 1 };
+    if a.kind == Kind::Rope && n != 1 {
+        return Err(ValidationError::RopeNeedsOneStroke);
+    }
+    let mut used = vec![false; n];
+    for m in &a.marks {
+        for &s in &m.strokes {
+            if s as usize >= n {
+                return Err(ValidationError::StrokeOutOfRange(s));
+            }
+            if used[s as usize] {
+                return Err(ValidationError::StrokeUsedTwice(s));
+            }
+            used[s as usize] = true;
+        }
+    }
+    if a.kind == Kind::Rigid || a.kind == Kind::Rope {
+        return Ok(Recipe { reader_version, kind: a.kind, confidence: a.confidence.min(100), facing, ink, marks: vec![], hash });
+    }
+    let bodies: Vec<usize> = a.marks.iter().enumerate().filter(|(_, m)| m.kind == MarkKind::Body).map(|(i, _)| i).collect();
+    match bodies.len() {
+        0 => return Err(ValidationError::NoBody),
+        1 => {}
+        _ => return Err(ValidationError::TwoBodies),
+    }
+    // Order marks so every parent precedes its children, body first.
+    let bi = bodies[0];
+    let mut order: Vec<usize> = vec![bi];
+    let mut placed = vec![false; a.marks.len()];
+    placed[bi] = true;
+    while order.len() < a.marks.len() {
+        let before = order.len();
+        for (i, m) in a.marks.iter().enumerate() {
+            if placed[i] {
+                continue;
+            }
+            match m.parent {
+                None => return Err(ValidationError::BadParent(i)),
+                Some(p) if p as usize >= a.marks.len() || p as usize == i => return Err(ValidationError::BadParent(i)),
+                Some(p) if placed[p as usize] => {
+                    order.push(i);
+                    placed[i] = true;
+                }
+                _ => {}
+            }
+        }
+        if order.len() == before {
+            let stuck = (0..a.marks.len()).find(|i| !placed[*i]).unwrap();
+            return Err(ValidationError::BadParent(stuck));
+        }
+    }
+    let mut new_index = vec![0u16; a.marks.len()];
+    for (new, &old) in order.iter().enumerate() {
+        new_index[old] = new as u16;
+    }
+    let pts_of = |ids: &[u16]| -> Vec<P> { ids.iter().flat_map(|&s| strokes[s as usize].pts.iter().copied()).collect() };
+    let body_pts = pts_of(&a.marks[bi].strokes);
+    if body_pts.is_empty() {
+        return Err(ValidationError::EmptyMark(bi));
+    }
+    let (bmin, bmax) = ink_geom::bbox(&body_pts);
+    let r = ((bmax.x - bmin.x).max(bmax.y - bmin.y) as f64 / 2.0).max(10.0);
+    let attach = 0.45 * r + 24.0;
+    let mut marks: Vec<Mark> = Vec::with_capacity(a.marks.len());
+    for &old in &order {
+        let m = &a.marks[old];
+        let pts = pts_of(&m.strokes);
+        if pts.is_empty() {
+            return Err(ValidationError::EmptyMark(old));
+        }
+        let size: u64 = m.strokes.iter().map(|&s| infos[s as usize].len).sum();
+        let k = pts.len() as i64;
+        let centroid = P::new((pts.iter().map(|p| p.x as i64).sum::<i64>() / k) as i16, (pts.iter().map(|p| p.y as i64).sum::<i64>() / k) as i16);
+        let (anchor, tip, parent) = if m.kind == MarkKind::Body {
+            (centroid, centroid, None)
+        } else {
+            let p_old = m.parent.unwrap() as usize;
+            if m.kind == MarkKind::Eye {
+                (centroid, centroid, Some(new_index[p_old]))
+            } else {
+                let parent_pts = pts_of(&a.marks[p_old].strokes);
+                let parent_lines: Vec<&[P]> = a.marks[p_old].strokes.iter().map(|&s| strokes[s as usize].pts.as_slice()).collect();
+                let dist_to_parent = |p: P| parent_lines.iter().map(|l| polyline_dist(p, l)).fold(f64::INFINITY, f64::min);
+                let mut best = pts[0];
+                let mut bd = f64::INFINITY;
+                for &p in &pts {
+                    let d = dist_to_parent(p);
+                    if d < bd {
+                        bd = d;
+                        best = p;
+                    }
+                }
+                let (pmin, pmax) = ink_geom::bbox(&parent_pts);
+                let inside_parent = best.x >= pmin.x && best.x <= pmax.x && best.y >= pmin.y && best.y <= pmax.y;
+                if bd > attach && !inside_parent {
+                    return Err(ValidationError::Detached { mark: old, kind: m.kind.name() });
+                }
+                let tip = farthest_from(&pts, best);
+                if m.kind == MarkKind::Leg && tip.y <= best.y {
+                    return Err(ValidationError::LegNotDownward(old));
+                }
+                (best, tip, Some(new_index[p_old]))
+            }
+        };
+        marks.push(Mark { kind: m.kind, strokes: m.strokes.clone(), anchor, tip, parent, size });
+    }
+    for (i, u) in used.iter().enumerate() {
+        if !u {
+            marks[0].strokes.push(i as u16);
+            marks[0].size += infos[i].len;
+        }
+    }
+    let kind = if a.kind == Kind::Creature && marks.len() == 1 { Kind::Boulder } else { a.kind };
+    Ok(Recipe { reader_version, kind, confidence: a.confidence.min(100), facing, ink, marks, hash })
+}
+
+/// Express a recipe as an assignment (sent to a vision Reader as the
+/// on-device hint, and used in tests).
+pub fn assignment_of(r: &Recipe) -> Assignment {
+    Assignment {
+        kind: r.kind,
+        facing: r.facing,
+        confidence: r.confidence,
+        marks: r.marks.iter().map(|m| AssignedMark { kind: m.kind, strokes: m.strokes.clone(), parent: m.parent }).collect(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Compact binary recipe: how recipes cross the WASM boundary and the network.
+// Little-endian throughout.
+
+const RECIPE_MAGIC: u16 = 0x4952;
+
+impl Recipe {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut v = Vec::with_capacity(32 + self.marks.len() * 24);
+        v.extend_from_slice(&RECIPE_MAGIC.to_le_bytes());
+        v.extend_from_slice(&self.reader_version.to_le_bytes());
+        v.push(self.kind as u8);
+        v.push(self.confidence);
+        v.push(self.facing as u8);
+        v.push(self.ink as u8);
+        v.extend_from_slice(&self.hash.to_le_bytes());
+        v.extend_from_slice(&(self.marks.len() as u16).to_le_bytes());
+        for m in &self.marks {
+            v.push(m.kind as u8);
+            v.extend_from_slice(&m.parent.unwrap_or(u16::MAX).to_le_bytes());
+            for c in [m.anchor.x, m.anchor.y, m.tip.x, m.tip.y] {
+                v.extend_from_slice(&c.to_le_bytes());
+            }
+            v.extend_from_slice(&(m.size.min(u32::MAX as u64) as u32).to_le_bytes());
+            v.extend_from_slice(&(m.strokes.len() as u16).to_le_bytes());
+            for s in &m.strokes {
+                v.extend_from_slice(&s.to_le_bytes());
+            }
+        }
+        v
+    }
+
+    pub fn decode(b: &[u8]) -> Option<Recipe> {
+        let mut o = 0usize;
+        fn take<'a>(b: &'a [u8], o: &mut usize, n: usize) -> Option<&'a [u8]> {
+            let s = b.get(*o..*o + n)?;
+            *o += n;
+            Some(s)
+        }
+        fn u16_(b: &[u8], o: &mut usize) -> Option<u16> {
+            take(b, o, 2).map(|s| u16::from_le_bytes([s[0], s[1]]))
+        }
+        if u16_(b, &mut o)? != RECIPE_MAGIC {
+            return None;
+        }
+        let reader_version = u16_(b, &mut o)?;
+        let h = take(b, &mut o, 4)?;
+        let kind = Kind::from_u8(h[0])?;
+        let confidence = h[1].min(100);
+        let facing = if (h[2] as i8) < 0 { -1 } else { 1 };
+        let ink = Ink::from_u8(h[3])?;
+        let hash = u64::from_le_bytes(take(b, &mut o, 8)?.try_into().ok()?);
+        let n = u16_(b, &mut o)? as usize;
+        if n > 256 {
+            return None;
+        }
+        let mut marks = Vec::with_capacity(n);
+        for _ in 0..n {
+            let k = MarkKind::from_u8(take(b, &mut o, 1)?[0])?;
+            let parent = match u16_(b, &mut o)? {
+                u16::MAX => None,
+                p => Some(p),
+            };
+            let mut c = [0i16; 4];
+            for x in c.iter_mut() {
+                *x = u16_(b, &mut o)? as i16;
+            }
+            let size = u32::from_le_bytes(take(b, &mut o, 4)?.try_into().ok()?) as u64;
+            let ns = u16_(b, &mut o)? as usize;
+            let mut ids = Vec::with_capacity(ns);
+            for _ in 0..ns {
+                ids.push(u16_(b, &mut o)?);
+            }
+            marks.push(Mark { kind: k, strokes: ids, anchor: P::new(c[0], c[1]), tip: P::new(c[2], c[3]), parent, size });
+        }
+        Some(Recipe { reader_version, kind, confidence, facing, ink, marks, hash })
+    }
+
+    /// Structural checks a recipe must pass before anything is built from it.
+    pub fn check_against(&self, strokes: &[Stroke]) -> bool {
+        if self.hash != ink_geom::canonical_hash(strokes) {
+            return false;
+        }
+        let n = strokes.len();
+        let mut seen = vec![false; n];
+        for (i, m) in self.marks.iter().enumerate() {
+            if m.strokes.is_empty() {
+                return false;
+            }
+            match m.parent {
+                Some(p) if p as usize >= i => return false,
+                None if i != 0 => return false,
+                _ => {}
+            }
+            for &s in &m.strokes {
+                if s as usize >= n || seen[s as usize] {
+                    return false;
+                }
+                seen[s as usize] = true;
+            }
+        }
+        match self.kind {
+            Kind::Creature | Kind::Boulder => self.marks.first().is_some_and(|m| m.kind == MarkKind::Body),
+            Kind::Rope => n == 1,
+            Kind::Rigid => true,
+        }
+    }
+}
+
 /// Ready-made drawings used by tests, the golden replay and bots.
 pub mod samples {
     use ink_geom::{ellipse, stroke, Ink, Stroke};
@@ -535,5 +850,40 @@ mod tests {
         let j = read(&quadruped(Ink::Graphite, 600, 600)).to_json();
         assert!(j.starts_with('{') && j.ends_with('}'));
         assert!(j.contains("\"kind\":\"leg\""));
+    }
+
+    #[test]
+    fn assignments_roundtrip_and_validate() {
+        let s = quadruped(Ink::Graphite, 1000, 1000);
+        let r = read(&s);
+        let a = assignment_of(&r);
+        let r2 = recipe_from_assignment(&s, &a, 7).unwrap();
+        assert_eq!(r2.reader_version, 7);
+        assert_eq!(r2.count(MarkKind::Leg), 4);
+        assert_eq!(r2.hash, r.hash);
+        let mut bad = a.clone();
+        bad.marks[2].strokes = vec![99];
+        assert_eq!(recipe_from_assignment(&s, &bad, 7), Err(ValidationError::StrokeOutOfRange(99)));
+        let mut two = a.clone();
+        two.marks[1].strokes = vec![0];
+        assert_eq!(recipe_from_assignment(&s, &two, 7), Err(ValidationError::StrokeUsedTwice(0)));
+        // The tail points up and back: calling it a leg is rejected.
+        let mut up = a.clone();
+        let tail = up.marks.iter().position(|m| m.kind == MarkKind::Tail).unwrap();
+        up.marks[tail].kind = MarkKind::Leg;
+        assert!(matches!(recipe_from_assignment(&s, &up, 7), Err(ValidationError::LegNotDownward(_))));
+    }
+
+    #[test]
+    fn recipe_binary_roundtrip() {
+        for s in [quadruped(Ink::Red, 700, 700), bird(Ink::Blue, 900, 900), plank(Ink::Graphite, 10, 10, 300)] {
+            let r = read(&s);
+            let d = Recipe::decode(&r.encode()).unwrap();
+            assert_eq!(d, r);
+            assert!(d.check_against(&s));
+        }
+        assert!(Recipe::decode(&[1, 2, 3]).is_none());
+        let s = quadruped(Ink::Red, 700, 700);
+        assert!(!read(&s).check_against(&bird(Ink::Red, 700, 700)));
     }
 }

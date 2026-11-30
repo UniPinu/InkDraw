@@ -172,6 +172,7 @@ pub enum SpawnError {
     NotEnoughInk { need: u64, have: u64 },
     OverCanvasCap { need: u64, cap: u64 },
     Empty,
+    BadRecipe,
 }
 
 #[derive(Debug)]
@@ -230,18 +231,11 @@ impl World {
         ink_cost(strokes, &INK_COST)
     }
 
-    /// Place a drawing. The ink cost is always recomputed here from the strokes,
-    /// never taken from the caller.
+    /// Place a drawing, read on the spot by the on-device Reader. The ink cost
+    /// is always recomputed here from the strokes, never taken from the caller.
     pub fn spawn(&mut self, strokes: Vec<Stroke>, kind_override: Option<Kind>) -> Result<SpawnInfo, SpawnError> {
         if strokes.is_empty() {
             return Err(SpawnError::Empty);
-        }
-        let cost = Self::cost_of(&strokes);
-        if cost > ECONOMY_CANVAS_CAP as u64 {
-            return Err(SpawnError::OverCanvasCap { need: cost, cap: ECONOMY_CANVAS_CAP as u64 });
-        }
-        if cost > self.ink {
-            return Err(SpawnError::NotEnoughInk { need: cost, have: self.ink });
         }
         let mut recipe = read(&strokes);
         if let Some(k) = kind_override {
@@ -252,7 +246,30 @@ impl World {
             };
             if valid {
                 recipe.kind = k;
+                if k == Kind::Rigid || k == Kind::Rope {
+                    recipe.marks.clear();
+                }
             }
+        }
+        self.spawn_recipe(strokes, recipe)
+    }
+
+    /// Place a drawing from a stored recipe (for example one confirmed by the
+    /// vision Reader). Client and server both run this on the same strokes and
+    /// recipe, so everyone sees the same creature.
+    pub fn spawn_recipe(&mut self, strokes: Vec<Stroke>, recipe: Recipe) -> Result<SpawnInfo, SpawnError> {
+        if strokes.is_empty() {
+            return Err(SpawnError::Empty);
+        }
+        if !recipe.check_against(&strokes) {
+            return Err(SpawnError::BadRecipe);
+        }
+        let cost = Self::cost_of(&strokes);
+        if cost > ECONOMY_CANVAS_CAP as u64 {
+            return Err(SpawnError::OverCanvasCap { need: cost, cap: ECONOMY_CANVAS_CAP as u64 });
+        }
+        if cost > self.ink {
+            return Err(SpawnError::NotEnoughInk { need: cost, have: self.ink });
         }
         self.ink -= cost;
         let id = self.next_id;

@@ -3,3 +3,4 @@ node_modules
 dist
 apps/client/src/wasm/
 *.log
+.data/

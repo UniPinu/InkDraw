@@ -5,6 +5,7 @@ import { Application, Container, Graphics, SmoothGraphics, Text, TilingSprite } 
 import { KIND_AS_READ, type GameEvent, type InitInfo, type MarkName, type ReadResult, type SpawnResult } from "../core/protocol";
 import type { Sim } from "../core/sim";
 import { MAX_POINTS, MAX_STROKES, OneEuro, WORLD_H, WORLD_W, encodeStrokes, quantize, strokeCost, type Pt, type Stroke } from "../core/strokes";
+import { b64ToBuffer, readDrawing, type ApiReadResult } from "../core/api";
 import { drawInk } from "./ink";
 import { paperTexture } from "./paper";
 
@@ -37,7 +38,8 @@ interface View {
 export interface GameHooks {
   onPending(count: number, cost: number): void;
   onFirstStroke(): void;
-  onReading(r: ReadResult | null, drying: boolean): void;
+  onReading(r: ReadResult | null, drying: boolean, source?: string, needsChoice?: boolean): void;
+  onBlocked(): void;
   onDryProgress(p: number): void;
   getOverride(): number;
   onSpawned(r: Extract<SpawnResult, { ok: true }>): void;
@@ -290,30 +292,62 @@ export class Game {
     if (this.drying || this.pending.length === 0) return;
     this.drying = true;
     const strokes = this.pending.slice();
+    // 1. On-device guess, at once.
     const reading = await this.sim.read(encodeStrokes(strokes));
-    this.hooks.onReading(reading, true);
+    this.hooks.onReading(reading, true, "on-device");
     if (reading) this.showGlyphs(reading);
-    // Drying: the on-device reading shows at once; the ink sets over 1.5 s.
+    // 2. The Reader service confirms while the ink dries (offline: skipped).
     const t0 = performance.now();
+    let server: ApiReadResult | null = null;
+    let settled = false;
+    const remote = readDrawing(encodeStrokes(strokes), DRY_MS + 1500).then((r) => {
+      settled = true;
+      server = r;
+      if (r && !r.blocked && !this.destroyed) {
+        this.hooks.onReading({ cost: reading?.cost ?? 0, recipe: r.recipe }, true, r.source, r.needsChoice);
+        this.showGlyphs({ cost: reading?.cost ?? 0, recipe: r.recipe });
+      }
+    });
+    let dryMs = DRY_MS;
     await new Promise<void>((resolve) => {
       const step = () => {
-        const p = Math.min(1, (performance.now() - t0) / DRY_MS);
+        const sr = server as ApiReadResult | null;
+        // An unsure reading gets extra time for the player's one-tap choice.
+        if (sr && !sr.blocked && sr.needsChoice) dryMs = DRY_MS + 2500;
+        const elapsed = performance.now() - t0;
+        const p = Math.min(1, elapsed / dryMs);
         this.hooks.onDryProgress(p);
         this.pendingG.alpha = 0.55 + 0.45 * Math.abs(Math.cos(p * Math.PI * 3));
-        if (p >= 1 || this.destroyed) resolve();
+        // Wait for the service up to its timeout once the ink has dried.
+        if ((p >= 1 && (settled || elapsed > dryMs + 1500)) || this.destroyed) resolve();
         else setTimeout(step, 16);
       };
       step();
     });
+    void remote;
     this.pendingG.alpha = 1;
-    const result = await this.sim.spawn(encodeStrokes(strokes), this.hooks.getOverride());
     this.glyphLayer.removeChildren().forEach((c) => c.destroy());
+    const sr = server as ApiReadResult | null;
+    if (sr?.blocked) {
+      this.pending = this.pending.slice(strokes.length);
+      this.redrawPending();
+      this.emitPending();
+      this.hooks.onReading(null, false);
+      this.hooks.onBlocked();
+      this.drying = false;
+      return;
+    }
+    const override = this.hooks.getOverride();
+    const result =
+      sr && override === KIND_AS_READ
+        ? await this.sim.spawnRecipe(encodeStrokes(strokes), b64ToBuffer(sr.recipeBin))
+        : await this.sim.spawn(encodeStrokes(strokes), override);
     if (result.ok) {
       this.createView(result, strokes);
       this.pending = this.pending.slice(strokes.length);
       this.redrawPending();
       this.emitPending();
-      this.hooks.onReading({ cost: result.cost, recipe: result.recipe }, false);
+      this.hooks.onReading({ cost: result.cost, recipe: result.recipe }, false, sr && override === KIND_AS_READ ? sr.source : "on-device");
       this.hooks.onSpawned(result);
     } else {
       this.hooks.onReading(reading, false);

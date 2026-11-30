@@ -76,6 +76,13 @@ export class Sim {
     );
   }
 
+  spawnRecipe(strokes: ArrayBuffer, recipe: ArrayBuffer): Promise<SpawnResult> {
+    return this.request(
+      (rid) => [{ t: "spawnRecipe", rid, strokes, recipe }, [strokes, recipe]],
+      (m) => (m.t === "spawn" ? m.result : { ok: false, error: "bad_reply" }),
+    );
+  }
+
   erase(x: number, y: number): Promise<number> {
     return this.request((rid) => [{ t: "erase", rid, x, y }, []], (m) => (m.t === "erase" ? m.id : 0));
   }

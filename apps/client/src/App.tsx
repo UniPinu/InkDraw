@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import nativeGolden from "./wasm/golden.json";
 import { KIND_AS_READ, KIND_CODES, type GameEvent, type KindName, type Recipe } from "./core/protocol";
+import { health } from "./core/api";
 import { Sim } from "./core/sim";
 import { INKS, INK_BY_NAME } from "./core/strokes";
 import { Game } from "./game/Game";
@@ -45,7 +46,15 @@ export default function App() {
     const g = new Game(host.current!, s, {
       onPending: (count, cost) => st().set({ pendingCount: count, pendingCost: cost }),
       onFirstStroke: () => !st().hasDrawn && st().set({ hasDrawn: true }),
-      onReading: (reading, drying) => st().set({ reading, drying, override: drying ? null : st().override }),
+      onReading: (reading, drying, source, needsChoice) =>
+        st().set({
+          reading,
+          drying,
+          readingSource: source ?? st().readingSource,
+          needsChoice: !!needsChoice,
+          override: drying && source === "on-device" ? null : st().override,
+        }),
+      onBlocked: () => st().toast("That drawing can't come alive here. It's been sent for review.", "warn"),
       onDryProgress: (p) => st().set({ dryProgress: p }),
       getOverride: () => {
         const o = st().override;
@@ -74,6 +83,7 @@ export default function App() {
     game.current = g;
     s.onError = (m) => st().toast(`Simulation error: ${m}`, "warn");
     let alive = true;
+    void health().then((h) => st().set({ api: h ? { online: true, reader: h.reader, model: h.model } : { online: false, reader: "on-device", model: null } }));
     g.init().then(() => {
       if (!alive) return;
       const seed = pageSeed();
@@ -214,7 +224,7 @@ export default function App() {
             <div>
               <div className="species">{r.species}</div>
               <div className="muted">
-                Read as {r.kind} · {r.confidence}% sure
+                Read as {r.kind} · {r.confidence}% sure · {ui.readingSource === "on-device" ? "on-device guess" : ui.readingSource === "cache" ? "Reader (cached)" : "Reader"}
               </div>
             </div>
           </div>
@@ -230,7 +240,7 @@ export default function App() {
                 <div style={{ width: `${ui.dryProgress * 100}%` }} />
               </div>
               <div className="fix">
-                <span className="muted">Not right? It's a…</span>
+                <span className={ui.needsChoice ? "ask" : "muted"}>{ui.needsChoice ? "The Reader isn't sure. What is it?" : "Not right? It's a…"}</span>
                 <div className="seg">
                   {kinds.map((k) => (
                     <button
@@ -327,7 +337,8 @@ export default function App() {
         <span title="64-bit hash of the whole simulation state">state {ui.stats.hash.slice(0, 8)}</span>
         <span>{Math.round(ui.stats.fps)} fps</span>
         <span>
-          core {ui.info?.coreVersion ?? "…"} · reader v{ui.info?.readerVersion ?? "…"} · offline
+          core {ui.info?.coreVersion ?? "…"} ·{" "}
+          {ui.api?.online ? (ui.api.reader === "vision" ? `Reader: ${ui.api.model}` : "Reader service: on-device") : "offline · on-device Reader"}
         </span>
         <button className="link" onClick={checkDeterminism} title={`Replays the golden session (${nativeGolden.ticks} ticks) in this browser and compares with the native build`}>
           {ui.golden

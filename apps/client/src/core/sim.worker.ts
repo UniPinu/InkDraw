@@ -14,6 +14,7 @@ interface Exports {
   ink_world_new(seed: number): number;
   ink_read(ptr: number, len: number): number;
   ink_spawn(ptr: number, len: number, kind: number): number;
+  ink_spawn_recipe(sptr: number, slen: number, rptr: number, rlen: number): number;
   ink_erase(x: number, y: number): number;
   ink_step(n: number): void;
   ink_state_hash(): bigint;
@@ -127,6 +128,11 @@ scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
       }
       case "spawn": {
         const len = withInput(m.strokes, (p, l) => ex!.ink_spawn(p, l, m.kind));
+        post({ t: "spawn", rid: m.rid, result: JSON.parse(outString(len)) });
+        break;
+      }
+      case "spawnRecipe": {
+        const len = withInput(m.strokes, (sp, sl) => withInput(m.recipe, (rp, rl) => ex!.ink_spawn_recipe(sp, sl, rp, rl)));
         post({ t: "spawn", rid: m.rid, result: JSON.parse(outString(len)) });
         break;
       }

@@ -9,7 +9,7 @@ use std::cell::RefCell;
 
 use ink_core::{golden, SpawnError, World, GRID_H, GRID_W};
 use ink_geom::decode_strokes;
-use ink_reader::{read, Kind};
+use ink_reader::{read, Kind, Recipe};
 
 struct State {
     world: World,
@@ -114,7 +114,31 @@ pub extern "C" fn ink_spawn(ptr: *const u8, len: u32, kind: u32) -> u32 {
             Err(e) => return set_out(s, format!("{{\"ok\":false,\"error\":\"{e:?}\"}}")),
         };
         let ov = if kind == 255 { None } else { Kind::from_u8(kind as u8) };
-        match s.world.spawn(strokes, ov) {
+        let res = s.world.spawn(strokes, ov);
+        spawn_out(s, res)
+    })
+}
+
+/// Place a drawing from a binary recipe (one confirmed by the vision Reader).
+#[no_mangle]
+pub extern "C" fn ink_spawn_recipe(sptr: *const u8, slen: u32, rptr: *const u8, rlen: u32) -> u32 {
+    let sbuf = input(sptr, slen);
+    let rbuf = input(rptr, rlen);
+    with(|s| {
+        let strokes = match decode_strokes(sbuf) {
+            Ok(v) => v,
+            Err(e) => return set_out(s, format!("{{\"ok\":false,\"error\":\"{e:?}\"}}")),
+        };
+        let Some(recipe) = Recipe::decode(rbuf) else {
+            return set_out(s, "{\"ok\":false,\"error\":\"bad_recipe\"}".into());
+        };
+        let res = s.world.spawn_recipe(strokes, recipe);
+        spawn_out(s, res)
+    })
+}
+
+fn spawn_out(s: &mut State, res: Result<ink_core::SpawnInfo, SpawnError>) -> u32 {
+    match res {
             Ok(info) => {
                 let recipe = s.world.entities[&info.id].recipe.to_json();
                 set_out(
@@ -132,8 +156,8 @@ pub extern "C" fn ink_spawn(ptr: *const u8, len: u32, kind: u32) -> u32 {
                 set_out(s, format!("{{\"ok\":false,\"error\":\"over_canvas_cap\",\"need\":{need},\"cap\":{cap}}}"))
             }
             Err(SpawnError::Empty) => set_out(s, "{\"ok\":false,\"error\":\"empty\"}".into()),
-        }
-    })
+            Err(SpawnError::BadRecipe) => set_out(s, "{\"ok\":false,\"error\":\"bad_recipe\"}".into()),
+    }
 }
 
 /// Erase the drawing at a world point. Returns its id, or 0.

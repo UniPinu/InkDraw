@@ -44,6 +44,9 @@ interface UI {
   pendingCost: number;
   inkLeft: number;
   reading: ReadResult | null;
+  readingSource: string;
+  needsChoice: boolean;
+  api: { online: boolean; reader: string; model: string | null } | null;
   drying: boolean;
   dryProgress: number;
   override: KindName | null;
@@ -68,6 +71,9 @@ export const useUI = create<UI>((set, get) => ({
   pendingCost: 0,
   inkLeft: 0,
   reading: null,
+  readingSource: "on-device",
+  needsChoice: false,
+  api: null,
   drying: false,
   dryProgress: 0,
   override: null,

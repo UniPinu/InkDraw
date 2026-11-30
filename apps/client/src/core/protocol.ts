@@ -61,6 +61,7 @@ export type ToWorker =
   | { t: "init"; seed: number }
   | { t: "read"; rid: number; strokes: ArrayBuffer }
   | { t: "spawn"; rid: number; strokes: ArrayBuffer; kind: number }
+  | { t: "spawnRecipe"; rid: number; strokes: ArrayBuffer; recipe: ArrayBuffer }
   | { t: "erase"; rid: number; x: number; y: number }
   | { t: "golden"; rid: number; ticks: number }
   | { t: "pause"; paused: boolean };

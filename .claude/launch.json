@@ -4,8 +4,28 @@
     {
       "name": "inkwild-client",
       "runtimeExecutable": "node",
-      "runtimeArgs": ["apps/client/node_modules/vite/bin/vite.js", "apps/client", "--port", "5178", "--strictPort"],
+      "runtimeArgs": [
+        "apps/client/node_modules/vite/bin/vite.js",
+        "apps/client",
+        "--port",
+        "5178",
+        "--strictPort"
+      ],
       "port": 5178
+    },
+    {
+      "name": "ink-api",
+      "runtimeExecutable": "cargo",
+      "runtimeArgs": [
+        "run",
+        "-q",
+        "-p",
+        "ink-api"
+      ],
+      "port": 8787,
+      "env": {
+        "DATABASE_URL": "postgres://inkwild@127.0.0.1:54329/inkwild"
+      }
     }
   ]
 }
