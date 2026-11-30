@@ -8,6 +8,7 @@
 pub mod admin;
 pub mod arena;
 pub mod claude;
+pub mod devenv;
 pub mod glicko;
 pub mod identity;
 pub mod lexicon;

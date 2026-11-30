@@ -4,3 +4,5 @@ dist
 apps/client/src/wasm/
 *.log
 .data/
+.env.local
+.env

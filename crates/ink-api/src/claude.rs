@@ -18,6 +18,9 @@ pub struct Claude {
     base_url: String,
     api_key: String,
     pub model: String,
+    /// `Some("fast")` runs the model in fast mode (higher output speed at a
+    /// premium price). Off unless INK_READER_SPEED=fast.
+    pub speed: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -41,13 +44,14 @@ impl Claude {
             base_url: base_url.unwrap_or_else(|| "https://api.anthropic.com".into()).trim_end_matches('/').to_string(),
             api_key,
             model,
+            speed: None,
         }
     }
 
     /// One structured-output request. `content` is the user turn's content
     /// blocks; the reply must match `schema` and is parsed into `T`.
     pub async fn json<T: DeserializeOwned>(&self, system: &str, content: Vec<Value>, schema: Value, effort: &str) -> Result<T, ClaudeError> {
-        let body = json!({
+        let mut body = json!({
             "model": self.model,
             "max_tokens": 16000,
             "system": system,
@@ -58,6 +62,9 @@ impl Claude {
             "fallbacks": "default",
             "messages": [{ "role": "user", "content": content }]
         });
+        if let Some(sp) = &self.speed {
+            body["speed"] = json!(sp);
+        }
         let res = self
             .http
             .post(format!("{}/v1/messages", self.base_url))

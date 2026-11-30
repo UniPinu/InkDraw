@@ -142,7 +142,7 @@ pub fn check(sentences: &[Sentence], facts: &[Fact]) -> (Vec<Sentence>, Vec<Stri
             if w.is_empty() || !w.chars().next().unwrap().is_uppercase() || ALLOWED_CAPITALS.contains(&w) {
                 continue;
             }
-            if !names.iter().any(|n| n.split_whitespace().any(|part| part == w)) {
+            if !names.iter().any(|n| n.split_whitespace().any(|part| part.eq_ignore_ascii_case(w))) {
                 bad = Some(format!("name '{w}' not in its facts"));
             }
         }
@@ -177,7 +177,7 @@ pub async fn gather_facts(p: &PgPool) -> anyhow::Result<Vec<Fact>> {
     facts.push(Fact { id: format!("F{}", facts.len() + 1), text: format!("{duels} duels were fought in the arena."), numbers: vec![duels], names: vec![] });
     if let Some(r) = sqlx::query("select ink, count(*) from species where discovered_at > now() - interval '7 days' group by ink order by 2 desc limit 1").fetch_optional(p).await? {
         let (ink, n): (String, i64) = (r.get(0), r.get(1));
-        facts.push(Fact { id: format!("F{}", facts.len() + 1), text: format!("The most common new ink was {ink}, with {n} species."), numbers: vec![n], names: vec![] });
+        facts.push(Fact { id: format!("F{}", facts.len() + 1), text: format!("The most common new ink was {ink}, with {n} species."), numbers: vec![n], names: vec![ink.clone()] });
     }
     Ok(facts)
 }

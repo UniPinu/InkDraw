@@ -14,8 +14,13 @@ use ink_api::claude::Claude;
 use ink_api::store::Store;
 use ink_api::{app, AppState};
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // Load local dev settings before the runtime starts any threads.
+    ink_api::devenv::load();
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run())
+}
+
+async fn run() -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
     let store = match std::env::var("DATABASE_URL") {
         Ok(url) => Store::connect(&url).await?,
@@ -26,7 +31,9 @@ async fn main() -> anyhow::Result<()> {
     };
     let claude = std::env::var("ANTHROPIC_API_KEY").ok().filter(|k| !k.is_empty()).map(|key| {
         let model = std::env::var("INK_READER_MODEL").unwrap_or_else(|_| "claude-opus-5-5".into());
-        Claude::new(key, std::env::var("ANTHROPIC_BASE_URL").ok(), model, Duration::from_secs(20))
+        let mut c = Claude::new(key, std::env::var("ANTHROPIC_BASE_URL").ok(), model, Duration::from_secs(20));
+        c.speed = std::env::var("INK_READER_SPEED").ok().filter(|s| s == "fast");
+        c
     });
     if claude.is_none() {
         tracing::warn!("ANTHROPIC_API_KEY not set: the Reader runs on-device only and the Guardian is off");

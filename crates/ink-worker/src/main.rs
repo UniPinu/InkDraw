@@ -13,8 +13,13 @@ use ink_api::claude::Claude;
 use ink_api::store::Store;
 use ink_worker::{claim, ensure_scheduled, finish, period_for, run, Job, KINDS};
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // Load local dev settings before the runtime starts any threads.
+    ink_api::devenv::load();
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(serve())
+}
+
+async fn serve() -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
     let url = std::env::var("DATABASE_URL").map_err(|_| anyhow::anyhow!("DATABASE_URL is required"))?;
     let Store::Pg(pool) = Store::connect(&url).await? else { unreachable!() };
