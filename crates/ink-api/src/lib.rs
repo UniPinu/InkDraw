@@ -5,6 +5,7 @@
 //! HTTP/JSON except stroke and recipe payloads, which use the same compact
 //! binary formats as the WASM core.
 
+pub mod arena;
 pub mod claude;
 pub mod render;
 pub mod store;
@@ -43,12 +44,15 @@ pub fn app(state: Shared) -> Router {
         .route("/v1/health", get(health))
         .route("/v1/read", post(read_drawing))
         .route("/v1/recipes/{hash}", get(recipe_by_hash))
+        .route("/v1/clips", post(arena::create_clip))
+        .route("/v1/clips/{id}", get(arena::get_clip))
+        .route("/v1/duels", post(arena::enter_duel))
         .route("/v1/admin/reviews", get(reviews))
         .layer(CorsLayer::permissive())
         .with_state(state)
 }
 
-pub struct ApiError(StatusCode, String);
+pub struct ApiError(pub StatusCode, pub String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -63,7 +67,7 @@ impl From<anyhow::Error> for ApiError {
     }
 }
 
-fn bad(msg: impl Into<String>) -> ApiError {
+pub(crate) fn bad(msg: impl Into<String>) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, msg.into())
 }
 
@@ -89,7 +93,7 @@ fn recipe_response(source: &str, r: &StoredRecipe, guardian: &GuardianDecision, 
     }))
 }
 
-fn stored(r: &Recipe, source: &str) -> StoredRecipe {
+pub(crate) fn stored(r: &Recipe, source: &str) -> StoredRecipe {
     StoredRecipe {
         recipe: r.encode(),
         recipe_json: serde_json::from_str(&r.to_json()).expect("recipe json"),

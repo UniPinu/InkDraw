@@ -10,6 +10,7 @@ export const KIND_AS_READ = 255;
 
 export interface InitInfo {
   seed: number;
+  mode: "page" | "arena";
   coreVersion: string;
   readerVersion: number;
   balanceHash: string;
@@ -57,6 +58,23 @@ export type GameEvent =
   | { type: "ignite" | "extinguish"; id: number }
   | { type: "faded" | "burned" | "erased"; id: number; species: string };
 
+/** A drawing that entered the world from a replay or duel. */
+export interface FeedItem {
+  id: number;
+  owner: number;
+  origin: [number, number];
+  recipe: Recipe;
+  strokes: { ink: number; pts: number[] }[];
+}
+
+export interface DuelOutcome {
+  done: true;
+  winner: 0 | 1 | null;
+  ticks: number;
+  hash: string;
+  hp: [number, number];
+}
+
 export type ToWorker =
   | { t: "init"; seed: number }
   | { t: "read"; rid: number; strokes: ArrayBuffer }
@@ -64,6 +82,10 @@ export type ToWorker =
   | { t: "spawnRecipe"; rid: number; strokes: ArrayBuffer; recipe: ArrayBuffer }
   | { t: "erase"; rid: number; x: number; y: number }
   | { t: "golden"; rid: number; ticks: number }
+  | { t: "logExport"; rid: number }
+  | { t: "loadLog"; log: ArrayBuffer; start: number; end: number }
+  | { t: "duel"; seed: number; a: [ArrayBuffer, ArrayBuffer]; b: [ArrayBuffer, ArrayBuffer] }
+  | { t: "restorePage" }
   | { t: "pause"; paused: boolean };
 
 export type FromWorker =
@@ -72,5 +94,7 @@ export type FromWorker =
   | { t: "spawn"; rid: number; result: SpawnResult }
   | { t: "erase"; rid: number; id: number }
   | { t: "golden"; rid: number; hash: string; ms: number }
-  | { t: "frame"; snap: Float32Array; heat: Uint8Array; wet: Uint8Array; hash: string; events: GameEvent[] }
+  | { t: "frame"; snap: Float32Array; heat: Uint8Array; wet: Uint8Array; hash: string; events: GameEvent[]; spawned: FeedItem[] }
+  | { t: "logExport"; rid: number; log: ArrayBuffer; tick: number }
+  | { t: "duelDone"; result: DuelOutcome }
   | { t: "error"; message: string };

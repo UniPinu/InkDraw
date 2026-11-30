@@ -1,7 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import nativeGolden from "./wasm/golden.json";
 import { KIND_AS_READ, KIND_CODES, type GameEvent, type KindName, type Recipe } from "./core/protocol";
-import { health } from "./core/api";
+import { b64ToBuffer, enterDuel, fetchClip, health, uploadClip } from "./core/api";
 import { Sim } from "./core/sim";
 import { INKS, INK_BY_NAME } from "./core/strokes";
 import { Game } from "./game/Game";
@@ -83,6 +83,10 @@ export default function App() {
     });
     game.current = g;
     s.onError = (m) => st().toast(`Simulation error: ${m}`, "warn");
+    s.onDuelDone = (outcome) => {
+      const d = st().duel;
+      if (d) st().set({ duel: { ...d, phase: "done", outcome } });
+    };
     let alive = true;
     void health().then((h) => st().set({ api: h ? { online: true, reader: h.reader, model: h.model } : { online: false, reader: "on-device", model: null } }));
     g.init().then(() => {
@@ -90,8 +94,11 @@ export default function App() {
       const seed = pageSeed();
       s.init(seed);
       g.setTool("draw");
-      const room = new URLSearchParams(location.search).get("room");
+      const q = new URLSearchParams(location.search);
+      const room = q.get("room");
+      const clipId = q.get("clip");
       if (room) joinCrew(room);
+      else if (clipId) void watchClip(clipId);
     });
     const vis = () => s.pause(document.hidden);
     document.addEventListener("visibilitychange", vis);
@@ -183,6 +190,67 @@ export default function App() {
     });
   }
 
+  async function watchClip(id: string) {
+    const bytes = await fetchClip(id);
+    if (!bytes) {
+      useUI.getState().toast("That clip couldn't be loaded", "warn");
+      return;
+    }
+    useUI.getState().set({ clip: { id }, reading: null });
+    game.current?.playClip(bytes);
+  }
+
+  function stopWatching() {
+    game.current?.endPlayback();
+    history.replaceState(null, "", location.pathname);
+    ui.set({ clip: null });
+  }
+
+  async function shareClip() {
+    const g = game.current;
+    if (!g) return;
+    const id = await uploadClip(await g.clipBody(15));
+    if (!id) {
+      ui.toast("Clips need the Inkwild server (you're offline)", "warn");
+      return;
+    }
+    const link = `${location.origin}${location.pathname}?clip=${id}`;
+    void navigator.clipboard?.writeText(link);
+    ui.toast("Clip link copied: the last 15 seconds", "good");
+  }
+
+  function startDuel() {
+    ui.set({ duel: { phase: "drawing", endsAt: Date.now() + 60_000, info: null, outcome: null }, showCrew: false, showLexicon: false });
+  }
+
+  async function sendFighter() {
+    const g = game.current;
+    const st = useUI.getState;
+    const d = st().duel;
+    const wire = g?.pendingWire();
+    if (!g || !d) return;
+    if (!wire) {
+      st().set({ duel: null });
+      st().toast("No fighter drawn: the duel is off", "info");
+      return;
+    }
+    st().set({ duel: { ...d, phase: "sending" } });
+    const info = await enterDuel(st().playerName, wire);
+    if (!info) {
+      st().set({ duel: { ...d, phase: "drawing" } });
+      st().toast("The arena is unreachable (offline?). Try again in a moment.", "warn");
+      return;
+    }
+    g.clearDrawing();
+    st().set({ duel: { phase: "fighting", endsAt: 0, info, outcome: null }, reading: null });
+    g.playDuel(info.seed, [b64ToBuffer(info.you.strokes), b64ToBuffer(info.you.recipeBin)], [b64ToBuffer(info.opponent.strokes), b64ToBuffer(info.opponent.recipeBin)]);
+  }
+
+  function leaveDuel() {
+    game.current?.endPlayback();
+    ui.set({ duel: null });
+  }
+
   function leaveCrew() {
     game.current?.leaveRoom();
     history.replaceState(null, "", location.pathname);
@@ -238,10 +306,18 @@ export default function App() {
           <button className="ghost" onClick={() => ui.set({ showCrew: !ui.showCrew, showLexicon: false })} aria-expanded={ui.showCrew}>
             Crew {ui.crew?.status === "in" && <span className="pill">{ui.crew.players.filter((p) => p.connected).length}</span>}
           </button>
-          {!ui.crew && (
-            <button className="ghost" onClick={newPage}>
-              New page
-            </button>
+          {!ui.crew && !ui.duel && !ui.clip && (
+            <>
+              <button className="ghost" onClick={startDuel} title="Draw a fighter and send it to the arena">
+                Duel
+              </button>
+              <button className="ghost" onClick={() => void shareClip()} title="Share the last 15 seconds as a link">
+                Share clip
+              </button>
+              <button className="ghost" onClick={newPage}>
+                New page
+              </button>
+            </>
           )}
         </div>
       </header>
@@ -442,6 +518,17 @@ export default function App() {
         </button>
       </nav>
 
+      {ui.duel && <DuelPanel onSend={() => void sendFighter()} onLeave={leaveDuel} />}
+
+      {ui.clip && (
+        <div className="banner" role="status">
+          <span>Watching a clip someone shared</span>
+          <button className="primary small" onClick={stopWatching}>
+            Draw your own
+          </button>
+        </div>
+      )}
+
       <div className="rotate-hint">Turn your phone sideways for a bigger page</div>
 
       <div className="toasts" aria-live="polite">
@@ -469,5 +556,74 @@ export default function App() {
         </button>
       </footer>
     </div>
+  );
+}
+
+function DuelPanel({ onSend, onLeave }: { onSend: () => void; onLeave: () => void }) {
+  const d = useUI((s) => s.duel)!;
+  const pending = useUI((s) => s.pendingCount);
+  const [, force] = useState(0);
+  useEffect(() => {
+    if (d.phase !== "drawing") return;
+    const t = setInterval(() => {
+      force((x) => x + 1);
+      if (Date.now() >= d.endsAt) onSend();
+    }, 250);
+    return () => clearInterval(t);
+  }, [d.phase, d.endsAt, onSend]);
+  const left = Math.max(0, Math.ceil((d.endsAt - Date.now()) / 1000));
+
+  if (d.phase === "drawing" || d.phase === "sending") {
+    return (
+      <div className="banner duel" role="status">
+        <span>
+          <b>Duel:</b> draw your fighter · <span className="timer">{left}s</span>
+        </span>
+        <button className="primary small" onClick={onSend} disabled={pending === 0 || d.phase === "sending"}>
+          {d.phase === "sending" ? "Entering arena…" : "Send to arena"}
+        </button>
+        <button className="link" onClick={onLeave}>
+          Cancel
+        </button>
+      </div>
+    );
+  }
+  const info = d.info!;
+  if (d.phase === "fighting") {
+    return (
+      <div className="banner duel" role="status">
+        <span>
+          <b>{info.you.species}</b> ({info.you.name || "you"}) vs <b>{info.opponent.species}</b> ({info.opponent.name})
+        </span>
+      </div>
+    );
+  }
+  const o = d.outcome!;
+  const verdict = o.winner === null ? "A draw!" : o.winner === 0 ? "You win!" : "You lose";
+  const verified = o.hash === info.result.hash;
+  return (
+    <aside className="card duel-result" aria-live="polite">
+      <div className="species">{verdict}</div>
+      <div className="muted">
+        {info.you.species} {Math.round(o.hp[0] * 100)}% · {info.opponent.species} {Math.round(o.hp[1] * 100)}% · {(o.ticks / 60).toFixed(1)} s
+      </div>
+      <p className={verified ? "ok" : "bad"}>
+        {verified ? "✓ Replayed here exactly as the server decided" : `✗ This replay differs from the server's (${o.hash.slice(0, 8)} vs ${info.result.hash.slice(0, 8)})`}
+      </p>
+      <div className="row">
+        <button
+          className="ghost"
+          onClick={() => {
+            void navigator.clipboard?.writeText(`${location.origin}${location.pathname}?clip=${info.clipId}`);
+            useUI.getState().toast("Duel link copied", "good");
+          }}
+        >
+          Share this duel
+        </button>
+        <button className="primary small" onClick={onLeave}>
+          Back to my page
+        </button>
+      </div>
+    </aside>
   );
 }

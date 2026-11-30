@@ -22,8 +22,30 @@ pub struct GuardianDecision {
     pub source: String,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clip {
+    pub log: Vec<u8>,
+    pub start: i32,
+    pub end: i32,
+    pub mode: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DuelRow {
+    pub a_entry: i64,
+    pub b_entry: Option<i64>,
+    pub seed: i64,
+    pub winner: Option<i16>,
+    pub ticks: i32,
+    pub final_hash: i64,
+    pub clip_id: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Mem {
+    clips: BTreeMap<String, Clip>,
+    entries: Vec<(i64, i64, String)>,
+    duels: BTreeMap<String, DuelRow>,
     drawings: BTreeMap<i64, Vec<u8>>,
     recipes: BTreeMap<(i64, i32), StoredRecipe>,
     guardian: BTreeMap<i64, GuardianDecision>,
@@ -184,6 +206,124 @@ impl Store {
                 .filter(|r| r.3 == "open")
                 .map(|r| (r.0, r.1 as u64, r.2.clone()))
                 .collect(),
+        })
+    }
+}
+
+impl Store {
+    pub async fn put_clip(&self, id: &str, c: &Clip) -> anyhow::Result<()> {
+        match self {
+            Store::Pg(p) => {
+                sqlx::query("insert into clips (id, log, start_tick, end_tick, mode) values ($1, $2, $3, $4, $5)")
+                    .bind(id)
+                    .bind(&c.log)
+                    .bind(c.start)
+                    .bind(c.end)
+                    .bind(&c.mode)
+                    .execute(p)
+                    .await?;
+            }
+            Store::Mem(m) => {
+                m.lock().unwrap().clips.insert(id.to_string(), c.clone());
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn get_clip(&self, id: &str) -> anyhow::Result<Option<Clip>> {
+        Ok(match self {
+            Store::Pg(p) => sqlx::query("select log, start_tick, end_tick, mode from clips where id = $1")
+                .bind(id)
+                .fetch_optional(p)
+                .await?
+                .map(|r| Clip { log: r.get(0), start: r.get(1), end: r.get(2), mode: r.get(3) }),
+            Store::Mem(m) => m.lock().unwrap().clips.get(id).cloned(),
+        })
+    }
+
+    pub async fn add_duel_entry(&self, hash: u64, name: &str, player: Option<&str>) -> anyhow::Result<i64> {
+        Ok(match self {
+            Store::Pg(p) => sqlx::query("insert into duel_entries (hash, name, player) values ($1, $2, $3) returning id")
+                .bind(key(hash))
+                .bind(name)
+                .bind(player)
+                .fetch_one(p)
+                .await?
+                .get(0),
+            Store::Mem(m) => {
+                let mut m = m.lock().unwrap();
+                let id = m.entries.len() as i64 + 1;
+                m.entries.push((id, key(hash), name.to_string()));
+                id
+            }
+        })
+    }
+
+    /// Recent fighters from other drawings, newest first (up to 50).
+    pub async fn recent_entries(&self, exclude_hash: u64) -> anyhow::Result<Vec<(i64, u64, String)>> {
+        Ok(match self {
+            Store::Pg(p) => sqlx::query(
+                "select distinct on (hash) id, hash, name from duel_entries where hash <> $1 order by hash, id desc",
+            )
+            .bind(key(exclude_hash))
+            .fetch_all(p)
+            .await?
+            .into_iter()
+            .map(|r| (r.get::<i64, _>(0), r.get::<i64, _>(1) as u64, r.get::<String, _>(2)))
+            .collect::<Vec<_>>(),
+            Store::Mem(m) => m
+                .lock()
+                .unwrap()
+                .entries
+                .iter()
+                .rev()
+                .filter(|e| e.1 != key(exclude_hash))
+                .take(50)
+                .map(|e| (e.0, e.1 as u64, e.2.clone()))
+                .collect(),
+        })
+    }
+
+    pub async fn put_duel(&self, id: &str, d: &DuelRow) -> anyhow::Result<()> {
+        match self {
+            Store::Pg(p) => {
+                sqlx::query(
+                    "insert into duels (id, a_entry, b_entry, seed, winner, ticks, final_hash, clip_id) values ($1, $2, $3, $4, $5, $6, $7, $8)",
+                )
+                .bind(id)
+                .bind(d.a_entry)
+                .bind(d.b_entry)
+                .bind(d.seed)
+                .bind(d.winner)
+                .bind(d.ticks)
+                .bind(d.final_hash)
+                .bind(&d.clip_id)
+                .execute(p)
+                .await?;
+            }
+            Store::Mem(m) => {
+                m.lock().unwrap().duels.insert(id.to_string(), d.clone());
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn get_duel(&self, id: &str) -> anyhow::Result<Option<DuelRow>> {
+        Ok(match self {
+            Store::Pg(p) => sqlx::query("select a_entry, b_entry, seed, winner, ticks, final_hash, clip_id from duels where id = $1")
+                .bind(id)
+                .fetch_optional(p)
+                .await?
+                .map(|r| DuelRow {
+                    a_entry: r.get(0),
+                    b_entry: r.get(1),
+                    seed: r.get(2),
+                    winner: r.get(3),
+                    ticks: r.get(4),
+                    final_hash: r.get(5),
+                    clip_id: r.get(6),
+                }),
+            Store::Mem(m) => m.lock().unwrap().duels.get(id).cloned(),
         })
     }
 }

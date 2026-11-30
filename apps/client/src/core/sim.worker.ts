@@ -24,14 +24,26 @@ interface Exports {
   ink_wet_ptr(): number;
   ink_events(): number;
   ink_golden(ticks: number): bigint;
+  ink_log_export(): number;
+  ink_load_log(ptr: number, len: number): number;
+  ink_fast_forward(tick: number): void;
+  ink_restore_page(): number;
+  ink_duel_setup(seed: number, as: number, asl: number, ar: number, arl: number, bs: number, bsl: number, br: number, brl: number): number;
+  ink_duel_status(): number;
+  ink_feed(): number;
+  ink_tick(): number;
 }
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 const TICK_MS = 1000 / 60;
 const decoder = new TextDecoder();
 let ex: Exports | null = null;
+let exLoading: Promise<Exports> | null = null;
 let gridCells = 0;
 let paused = false;
+/** Clip playback: loop the window [start, end) of a log. */
+let clip: { log: ArrayBuffer; start: number; end: number } | null = null;
+let duelRunning = false;
 let last = 0;
 let acc = 0;
 
@@ -69,11 +81,31 @@ async function load(): Promise<Exports> {
   return mod.instance.exports as unknown as Exports;
 }
 
-function newWorld(seed: number) {
-  const e = ex!;
-  const info = JSON.parse(outString(e.ink_world_new(seed)));
+function ready(len: number) {
+  const info = JSON.parse(outString(len));
+  if (info.error) {
+    post({ t: "error", message: info.error });
+    return false;
+  }
   gridCells = info.gridW * info.gridH;
   post({ t: "ready", info });
+  return true;
+}
+
+function newWorld(seed: number) {
+  clip = null;
+  duelRunning = false;
+  ready(ex!.ink_world_new(seed));
+}
+
+function startClip() {
+  const e = ex!;
+  const c = clip!;
+  if (!ready(withInput(c.log, (p, l) => e.ink_load_log(p, l)))) {
+    clip = null;
+    return;
+  }
+  e.ink_fast_forward(c.start);
 }
 
 function frame() {
@@ -84,7 +116,18 @@ function frame() {
   const wet = new Uint8Array(e.memory.buffer, e.ink_wet_ptr(), gridCells).slice();
   const evLen = e.ink_events();
   const events = evLen > 2 ? JSON.parse(outString(evLen)) : [];
-  post({ t: "frame", snap, heat, wet, hash: hex(e.ink_state_hash()), events }, [snap.buffer, heat.buffer, wet.buffer]);
+  const fLen = e.ink_feed();
+  const spawned = fLen > 2 ? JSON.parse(outString(fLen)) : [];
+  post({ t: "frame", snap, heat, wet, hash: hex(e.ink_state_hash()), events, spawned }, [snap.buffer, heat.buffer, wet.buffer]);
+  if (duelRunning) {
+    const st = JSON.parse(outString(e.ink_duel_status()));
+    if (st.done) {
+      duelRunning = false;
+      paused = true;
+      post({ t: "duelDone", result: st });
+    }
+  }
+  if (clip && e.ink_tick() >= clip.end) startClip();
 }
 
 function loop() {
@@ -109,8 +152,10 @@ function loop() {
 scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
   const m = ev.data;
   try {
+    // Every message waits for the module, so nothing sent during loading is
+    // lost; continuations on one promise run in the order they were queued.
+    ex = await (exLoading ??= load());
     if (m.t === "init") {
-      if (!ex) ex = await load();
       newWorld(m.seed);
       if (last === 0) {
         last = performance.now();
@@ -119,7 +164,6 @@ scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
       frame();
       return;
     }
-    if (!ex) return;
     switch (m.t) {
       case "read": {
         const len = withInput(m.strokes, (p, l) => ex!.ink_read(p, l));
@@ -148,6 +192,41 @@ scope.onmessage = async (ev: MessageEvent<ToWorker>) => {
       case "pause":
         paused = m.paused;
         break;
+      case "logExport": {
+        const len = ex.ink_log_export();
+        const log = new Uint8Array(ex.memory.buffer, ex.ink_out_ptr(), len).slice().buffer;
+        post({ t: "logExport", rid: m.rid, log, tick: ex.ink_tick() }, [log]);
+        break;
+      }
+      case "loadLog":
+        duelRunning = false;
+        clip = { log: m.log, start: m.start, end: m.end };
+        paused = false;
+        startClip();
+        frame();
+        break;
+      case "duel": {
+        clip = null;
+        const e = ex;
+        const len = withInput(m.a[0], (as, asl) =>
+          withInput(m.a[1], (ar, arl) => withInput(m.b[0], (bs, bsl) => withInput(m.b[1], (br, brl) => e.ink_duel_setup(m.seed, as, asl, ar, arl, bs, bsl, br, brl)))),
+        );
+        if (ready(len)) {
+          duelRunning = true;
+          paused = false;
+          frame();
+        }
+        break;
+      }
+      case "restorePage": {
+        clip = null;
+        duelRunning = false;
+        paused = false;
+        const len = ex.ink_restore_page();
+        if (len) ready(len);
+        frame();
+        break;
+      }
     }
   } catch (err) {
     post({ t: "error", message: String(err) });

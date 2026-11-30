@@ -27,7 +27,11 @@ pub mod balance {
 }
 use balance::*;
 
+pub mod duel;
 pub mod golden;
+pub mod log;
+
+use crate::log::{Log, LogEvent, Mode};
 
 pub const TICK_HZ: u32 = 60;
 pub const DT: f32 = 1.0 / TICK_HZ as f32;
@@ -199,14 +203,41 @@ pub struct World {
     /// Per-player ink in shared rooms (empty in single-player, where `ink` is used).
     pub ledgers: BTreeMap<u8, u64>,
     pub events: Vec<String>,
+    /// Duel arena: every creature fights.
+    pub arena: bool,
+    /// When set, every spawn and erase is recorded (replays, clips, duels).
+    pub log: Option<Log>,
+    /// Inputs to apply at their ticks when replaying a log.
+    scheduled: std::collections::VecDeque<LogEvent>,
+    /// When set, the strokes of every new drawing are queued here so a viewer
+    /// that didn't draw them (clip and duel playback) can render them.
+    pub feed: Option<Vec<(u32, Vec<u8>)>>,
 }
 
 impl World {
     pub fn new(seed: u64) -> World {
+        Self::build(seed, false)
+    }
+
+    /// A flat, walled arena for duels.
+    pub fn arena(seed: u64) -> World {
+        Self::build(seed, true)
+    }
+
+    /// Rebuild a world from a log; its inputs are applied at their ticks as
+    /// the world steps.
+    pub fn from_log(log: &Log) -> World {
+        let mut w = Self::build(log.seed, log.mode == Mode::Arena);
+        w.scheduled = log.events.iter().cloned().collect();
+        w.feed = Some(Vec::new());
+        w
+    }
+
+    fn build(seed: u64, arena: bool) -> World {
         let mut phys = PhysicsWorld::new();
         phys.gravity = Vector::new(0.0, GRAVITY);
         let mut rng = Rng(seed ^ 0x1a2b_3c4d_5e6f_7788);
-        let terrain = gen_terrain(&mut rng);
+        let terrain = if arena { arena_terrain() } else { gen_terrain(&mut rng) };
         let verts: Vec<Vector> = terrain.iter().map(|&(x, y)| Vector::new(x / U, y / U)).collect();
         let n = verts.len() as u32;
         let idx: Vec<[u32; 2]> = (0..n).map(|i| [i, (i + 1) % n]).collect();
@@ -228,6 +259,10 @@ impl World {
             ground,
             ink: ECONOMY_PAGE_BUDGET as u64,
             ledgers: BTreeMap::new(),
+            arena,
+            log: None,
+            scheduled: Default::default(),
+            feed: None,
             events: Vec::new(),
         }
     }
@@ -273,6 +308,8 @@ impl World {
         if !recipe.check_against(&strokes) {
             return Err(SpawnError::BadRecipe);
         }
+        let logged = self.log.as_ref().map(|_| (ink_geom::encode_strokes(&strokes), recipe.encode()));
+        let fed = self.feed.as_ref().map(|_| ink_geom::encode_strokes(&strokes));
         let cost = Self::cost_of(&strokes);
         if cost > ECONOMY_CANVAS_CAP as u64 {
             return Err(SpawnError::OverCanvasCap { need: cost, cap: ECONOMY_CANVAS_CAP as u64 });
@@ -297,6 +334,12 @@ impl World {
         };
         let mut ent = ent;
         ent.owner = owner.unwrap_or(0);
+        if let (Some(feed), Some(bytes)) = (self.feed.as_mut(), fed) {
+            feed.push((id, bytes));
+        }
+        if let (Some(log), Some((strokes, recipe))) = (self.log.as_mut(), logged) {
+            log.events.push(LogEvent::Spawn { tick: self.tick, owner, strokes, recipe });
+        }
         let origin = ent.origin;
         self.events.push(format!(
             "{{\"type\":\"spawn\",\"id\":{id},\"kind\":\"{}\",\"species\":\"{}\",\"signature\":\"{:016x}\"}}",
@@ -521,6 +564,9 @@ impl World {
 
     /// Erase in a shared room: players may only erase their own drawings.
     pub fn erase_at_as(&mut self, owner: Option<u8>, x: f32, y: f32) -> Option<u32> {
+        if let Some(log) = self.log.as_mut() {
+            log.events.push(LogEvent::Erase { tick: self.tick, owner, x, y });
+        }
         let p = Vector::new(x / U, y / U);
         let owners: BTreeMap<u32, u8> = self.entities.iter().map(|(id, e)| (*id, e.owner)).collect();
         let pred = |_h: ColliderHandle, c: &Collider| {
@@ -547,6 +593,18 @@ impl World {
 
     /// Advance one fixed 60 Hz tick.
     pub fn step(&mut self) {
+        while self.scheduled.front().is_some_and(|e| e.tick() <= self.tick) {
+            match self.scheduled.pop_front().unwrap() {
+                LogEvent::Spawn { owner, strokes, recipe, .. } => {
+                    if let (Ok(s), Some(r)) = (ink_geom::decode_strokes(&strokes), Recipe::decode(&recipe)) {
+                        let _ = self.spawn_recipe_as(owner, s, r);
+                    }
+                }
+                LogEvent::Erase { owner, x, y, .. } => {
+                    self.erase_at_as(owner, x, y);
+                }
+            }
+        }
         self.tick += 1;
         self.ink = (self.ink + ECONOMY_REFILL_PER_TICK as u64).min(ECONOMY_PAGE_BUDGET as u64);
         for v in self.ledgers.values_mut() {
@@ -636,6 +694,17 @@ impl World {
                 }
                 if ink != Ink::Red && ink != Ink::Blue && heat_here as i64 > CHEMISTRY_HEAT_HURTS - 60 {
                     best = (100, Action::Flee);
+                }
+                if self.arena {
+                    // Duels: always go for the nearest opponent.
+                    let foe = others
+                        .iter()
+                        .filter(|o| o.0 != id)
+                        .map(|o| (dist((o.1, o.2), (pos.x, pos.y)), o.0))
+                        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                    if let Some((_, pid)) = foe {
+                        best = (200, Action::Chase(pid));
+                    }
                 }
                 c.action = best.1;
                 c.jumps = 0;
@@ -780,7 +849,9 @@ impl World {
         let mut hits: Vec<(u32, u32, i32, i8)> = Vec::new();
         for (id, e) in &self.entities {
             let Some(c) = &e.creature else { continue };
-            if c.bite <= 0 || c.cooldown > 0 {
+            // In the arena, creatures without spikes still ram for a little damage.
+            let bite = if self.arena { c.bite.max(5) } else { c.bite };
+            if bite <= 0 || c.cooldown > 0 {
                 continue;
             }
             let p = self.phys.bodies[e.body].translation();
@@ -792,7 +863,7 @@ impl World {
                 let q = self.phys.bodies[o.body].translation();
                 let (dx, dy) = (q.x - p.x, q.y - p.y);
                 if dx.abs() < c.hx + oc.hx + SPIKE_BITE_REACH && dy.abs() < c.hy + oc.hy && (dx >= 0.0) == (c.facing > 0) {
-                    hits.push((*id, *oid, c.bite, c.facing));
+                    hits.push((*id, *oid, bite, c.facing));
                     break;
                 }
             }
@@ -1046,6 +1117,20 @@ fn centroid(strokes: &[Stroke]) -> (f32, f32, (P, P)) {
     ((sx / n.max(1)) as f32, (sy / n.max(1)) as f32, bb)
 }
 
+/// The duel arena: a flat floor between two walls.
+fn arena_terrain() -> Vec<(f32, f32)> {
+    let w = WORLD_W as f32;
+    let mut pts = vec![(0.0, 0.0), (0.0, 1800.0)];
+    let mut x = 256.0;
+    while x < w {
+        pts.push((x, 1800.0));
+        x += 256.0;
+    }
+    pts.push((w, 1800.0));
+    pts.push((w, 0.0));
+    pts
+}
+
 /// The Page's ground: rolling graphite hills with a chasm, walled in.
 fn gen_terrain(rng: &mut Rng) -> Vec<(f32, f32)> {
     let (p1, p2, p3) = (rng.range(0.0, 6.28), rng.range(0.0, 6.28), rng.range(0.0, 6.28));
@@ -1144,6 +1229,29 @@ mod tests {
         let e = &w.entities[&info.id];
         let mid = w.phys.bodies[e.links[e.links.len() / 2]].translation();
         assert!(mid.y * U < WORLD_H as f32 - 300.0, "bridge fell into the chasm: {}", mid.y * U);
+    }
+
+    #[test]
+    fn a_logged_page_replays_to_the_same_state() {
+        let mut live = World::new(77);
+        live.log = Some(Log::new(Mode::Page, 77));
+        for t in 0..900u32 {
+            match t {
+                10 => drop(live.spawn(quadruped(Ink::Graphite, 900, 1600), None)),
+                200 => drop(live.spawn(boulder(Ink::Green, 1500, 1500, 60), None)),
+                220 => drop(live.spawn(boulder(Ink::Red, 1600, 1500, 60), None)),
+                400 => drop(live.erase_at(900.0, 1600.0)),
+                _ => {}
+            }
+            live.step();
+        }
+        let log = Log::decode(&live.log.as_ref().unwrap().encode()).unwrap();
+        assert!(log.events.len() >= 3);
+        let mut replay = World::from_log(&log);
+        while replay.tick < live.tick {
+            replay.step();
+        }
+        assert_eq!(replay.state_hash(), live.state_hash());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import type { InitInfo, InkName, KindName, ReadResult } from "./core/protocol";
+import type { DuelResponse } from "./core/api";
+import type { DuelOutcome, InitInfo, InkName, KindName, ReadResult } from "./core/protocol";
 
 export interface LexEntry {
   signature: string;
@@ -19,6 +20,13 @@ export interface Toast {
 
 const LEX_KEY = "inkwild.lexicon.v1";
 const NAME_KEY = "inkwild.name";
+
+export interface DuelState {
+  phase: "drawing" | "sending" | "fighting" | "done";
+  endsAt: number;
+  info: DuelResponse | null;
+  outcome: DuelOutcome | null;
+}
 
 export interface Crew {
   code: string;
@@ -77,6 +85,8 @@ interface UI {
   needsChoice: boolean;
   api: { online: boolean; reader: string; model: string | null } | null;
   crew: Crew | null;
+  duel: DuelState | null;
+  clip: { id: string } | null;
   showCrew: boolean;
   playerName: string;
   drying: boolean;
@@ -107,6 +117,8 @@ export const useUI = create<UI>((set, get) => ({
   needsChoice: false,
   api: null,
   crew: null,
+  duel: null,
+  clip: null,
   showCrew: false,
   playerName: loadName(),
   drying: false,

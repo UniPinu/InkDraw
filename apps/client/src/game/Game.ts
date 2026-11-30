@@ -85,6 +85,10 @@ export class Game {
   private roomInk = 0;
   /** My placements waiting for their Spawn, so I can render my smoothed strokes. */
   private myPlacements: PendingStroke[][] = [];
+  /** A duel or clip is playing; the player's page is set aside. */
+  playback: null | "duel" | "clip" = null;
+  private stash: { views: Map<number, View>; entities: Container; hud: Container; info: InitInfo } | null = null;
+  private skipReady = false;
 
   constructor(
     private host: HTMLElement,
@@ -119,8 +123,26 @@ export class Game {
     this.bindPointer();
     this.app.ticker.add(() => this.tick());
 
+    this.sim.onSpawned = (items) => {
+      for (const it of items) {
+        if (this.views.has(it.id)) continue;
+        const strokes: PendingStroke[] = it.strokes.map((s) => {
+          const pts: Pt[] = [];
+          for (let i = 0; i < s.pts.length; i += 2) pts.push({ x: s.pts[i], y: s.pts[i + 1] });
+          return { ink: s.ink, pts, disp: pts, width: BASE_WIDTH };
+        });
+        this.createView({ id: it.id, origin: it.origin, recipe: it.recipe }, strokes);
+      }
+    };
     this.sim.onReady = (info) => {
-      this.info = info;
+      if (this.skipReady) {
+        // Back on the restored page: its views are already in place.
+        this.skipReady = false;
+        this.info = info;
+        this.hooks.onReady(info);
+        return;
+      }
+      if (!this.playback) this.info = info;
       // In a room the page comes from the server; the solo page stays hidden.
       if (this.room) {
         this.hooks.onReady(info);
@@ -197,7 +219,7 @@ export class Game {
         else void this.sim.erase(p.x, p.y);
         return;
       }
-      if (this.drying || this.activePointer !== null) return;
+      if (this.drying || this.activePointer !== null || this.playback) return;
       if (this.pending.length >= MAX_STROKES) return;
       e.preventDefault();
       try {
@@ -290,6 +312,11 @@ export class Game {
     this.pending.pop();
     this.redrawPending();
     this.emitPending();
+  }
+
+  /** The drawing in progress, in the wire format (null if empty). */
+  pendingWire(): ArrayBuffer | null {
+    return this.pending.length ? encodeStrokes(this.pending) : null;
   }
 
   clearDrawing() {
@@ -483,6 +510,69 @@ export class Game {
     this.pending = [];
     this.redrawPending();
     this.sim.init(seed);
+  }
+
+  // ---------------------------------------------------------------- playback
+
+  /** Set the page aside (its drawings keep their views, hidden). */
+  private startPlayback(kind: "duel" | "clip") {
+    if (!this.stash && this.info) {
+      const entities = new Container();
+      const hud = new Container();
+      entities.visible = hud.visible = false;
+      for (const c of [...this.entityLayer.children]) entities.addChild(c);
+      for (const c of [...this.hudLayer.children]) hud.addChild(c);
+      this.world.addChild(entities, hud);
+      this.stash = { views: this.views, entities, hud, info: this.info };
+      this.views = new Map();
+    }
+    this.playback = kind;
+    this.pendingG.visible = false;
+  }
+
+  /** Back to the player's own page, exactly where it was. */
+  endPlayback() {
+    if (!this.stash) return;
+    this.clearViews();
+    const { views, entities, hud, info } = this.stash;
+    for (const c of [...entities.children]) this.entityLayer.addChild(c);
+    for (const c of [...hud.children]) this.hudLayer.addChild(c);
+    entities.destroy();
+    hud.destroy();
+    this.views = views;
+    this.stash = null;
+    this.playback = null;
+    this.pendingG.visible = true;
+    this.drawTerrain(info.terrain, info.seed);
+    this.skipReady = true;
+    this.sim.restorePage();
+  }
+
+  /** Replay a duel the server already decided, from both fighters and the seed. */
+  playDuel(seed: number, a: [ArrayBuffer, ArrayBuffer], b: [ArrayBuffer, ArrayBuffer]) {
+    this.startPlayback("duel");
+    this.sim.duel(seed, a, b);
+  }
+
+  /** Play a clip (`u32 start, u32 end, log`) on a loop. */
+  playClip(bytes: ArrayBuffer) {
+    const v = new DataView(bytes);
+    const start = v.getUint32(0, true);
+    const end = v.getUint32(4, true);
+    this.startPlayback("clip");
+    this.sim.loadLog(bytes.slice(8), start, end);
+  }
+
+  /** The last `seconds` of this page as a clip body ready to upload. */
+  async clipBody(seconds = 15): Promise<ArrayBuffer> {
+    const { log, tick } = await this.sim.exportLog();
+    const start = Math.max(0, tick - seconds * 60);
+    const out = new Uint8Array(8 + log.byteLength);
+    const v = new DataView(out.buffer);
+    v.setUint32(0, start, true);
+    v.setUint32(4, tick, true);
+    out.set(new Uint8Array(log), 8);
+    return out.buffer;
   }
 
   // ---------------------------------------------------------------- rooms

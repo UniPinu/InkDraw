@@ -573,3 +573,54 @@ kbd {
 .dot.on {
   background: var(--good);
 }
+
+.banner {
+  position: absolute;
+  top: 70px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px 8px 16px;
+  background: var(--panel);
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  box-shadow: var(--shadow);
+  font-size: 14px;
+  max-width: calc(100% - 32px);
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.banner .primary.small {
+  width: auto;
+}
+.banner.duel {
+  border-color: var(--accent);
+}
+.timer {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: var(--accent);
+}
+.duel-result {
+  left: 50%;
+  transform: translateX(-50%);
+  top: 90px;
+  text-align: center;
+}
+.duel-result .species {
+  font-size: 40px;
+}
+.duel-result .row {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+}
+.duel-result .ok {
+  color: var(--good);
+  font-size: 13px;
+}
+.duel-result .bad {
+  font-size: 13px;
+}
