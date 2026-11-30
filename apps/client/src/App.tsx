@@ -6,6 +6,7 @@ import { Sim } from "./core/sim";
 import { INKS, INK_BY_NAME } from "./core/strokes";
 import { Game } from "./game/Game";
 import { saveName, useUI } from "./store";
+import { haptic, shareLink, unlock } from "./core/shell";
 import { ROOM_URL } from "./net/room";
 
 const MICRO = 1_000_000;
@@ -44,6 +45,7 @@ export default function App() {
     const s = new Sim();
     sim.current = s;
     const st = useUI.getState;
+    const overlayCode = new URLSearchParams(location.search).get("overlay");
     const g = new Game(host.current!, s, {
       onPending: (count, cost) => st().set({ pendingCount: count, pendingCost: cost }),
       onFirstStroke: () => !st().hasDrawn && st().set({ hasDrawn: true }),
@@ -62,10 +64,14 @@ export default function App() {
         return o ? KIND_CODES[o] : KIND_AS_READ;
       },
       onSpawned: (r, strokes) => {
+        haptic();
         // The world Lexicon decides first discoveries when we're online.
         if (st().session && r.recipe.kind === "creature") {
           void discover(strokes).then((w) => {
-            if (w?.recorded && w.first) st().toast(`World first! You discovered ${w.species}`, "good");
+            if (w?.recorded && w.first) {
+              st().toast(`World first! You discovered ${w.species}`, "good");
+              unlock("FIRST_DISCOVERY");
+            }
             else if (w?.recorded && w.firstBy) st().toast(`${w.species}: first discovered by ${w.firstBy}`, "info");
           });
         }
@@ -87,10 +93,11 @@ export default function App() {
       onStats: ({ tick, hash, fps, entities, ink }) => st().set({ stats: { tick, hash, fps, entities }, inkLeft: ink * MICRO }),
       onEvents: (evs) => evs.forEach((e) => eventToast(e)),
       onReady: (info) => st().set({ info, inkLeft: info.pageBudget }),
-    });
+    }, !!overlayCode);
     game.current = g;
     s.onError = (m) => st().toast(`Simulation error: ${m}`, "warn");
     s.onDuelDone = (outcome) => {
+      if (outcome.winner === 0) unlock("FIRST_DUEL_WIN");
       const d = st().duel;
       if (d) st().set({ duel: { ...d, phase: "done", outcome } });
     };
@@ -109,7 +116,10 @@ export default function App() {
       const q = new URLSearchParams(location.search);
       const room = q.get("room");
       const clipId = q.get("clip");
-      if (room) joinCrew(room);
+      if (overlayCode) {
+        document.documentElement.classList.add("overlay");
+        g.joinRoom(overlayCode, "", { onWelcome: () => {}, onPlayers: () => {}, onClosed: () => {} }, true);
+      } else if (room) joinCrew(room);
       else if (clipId) void watchClip(clipId);
     });
     const vis = () => s.pause(document.hidden);
@@ -190,6 +200,7 @@ export default function App() {
         history.replaceState(null, "", `?room=${w.room}`);
         st().set({ crew: { code: w.room, me: w.player, status: "in", players: st().crew?.players ?? [] } });
         st().toast(`Joined crew room ${w.room}`, "good");
+        if (w.player !== 255) unlock("CREW_UP");
       },
       onPlayers: (players) => {
         const c = st().crew;
@@ -227,8 +238,8 @@ export default function App() {
       return;
     }
     const link = `${location.origin}${location.pathname}?clip=${id}`;
-    void navigator.clipboard?.writeText(link);
-    ui.toast("Clip link copied: the last 15 seconds", "good");
+    const how = await shareLink("An Inkwild clip", link);
+    ui.toast(how === "shared" ? "Clip shared" : "Clip link copied: the last 15 seconds", "good");
   }
 
   function startDuel() {
@@ -284,6 +295,18 @@ export default function App() {
   const short = ui.pendingCost > ui.inkLeft;
   const r = ui.reading?.recipe;
   const kinds: KindName[] = ["creature", "rigid", "rope", "boulder"];
+
+  const overlayCode = new URLSearchParams(location.search).get("overlay");
+  if (overlayCode) {
+    return (
+      <div className="app">
+        <div className="stage" ref={host} />
+        <div className="overlay-invite">
+          Draw with us: <b>{location.host}/?room={overlayCode.toUpperCase()}</b>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="app">

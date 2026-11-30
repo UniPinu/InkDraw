@@ -94,12 +94,15 @@ export class Game {
     private host: HTMLElement,
     private sim: Sim,
     private hooks: GameHooks,
+    /** Stream overlay: transparent page, watch-only. */
+    private overlay = false,
   ) {}
 
   async init() {
     await this.app.init({
       resizeTo: this.host,
       background: "#e9e3d5",
+      backgroundAlpha: this.overlay ? 0 : 1,
       antialias: true,
       autoDensity: true,
       resolution: Math.min(window.devicePixelRatio || 1, 2),
@@ -111,6 +114,7 @@ export class Game {
     this.app.canvas.setAttribute("aria-label", "Drawing page. Draw with mouse, finger or pen.");
 
     const paper = new TilingSprite({ texture: paperTexture(), width: WORLD_W, height: WORLD_H });
+    paper.visible = !this.overlay;
     const frame = new Graphics().rect(0, 0, WORLD_W, WORLD_H).stroke({ width: 6, color: 0x2b2a2e, alpha: 0.5 });
     this.world.addChild(paper, this.terrainG, this.entityLayer, this.fxG, this.hudLayer, this.pendingG, this.liveG, this.glyphLayer, frame);
     this.app.stage.addChild(this.world);
@@ -578,7 +582,7 @@ export class Game {
   // ---------------------------------------------------------------- rooms
 
   /** Join a shared room ("new" creates one). The solo page pauses meanwhile. */
-  joinRoom(code: string, name: string, h: Pick<RoomHandlers, "onWelcome" | "onPlayers" | "onClosed">) {
+  joinRoom(code: string, name: string, h: Pick<RoomHandlers, "onWelcome" | "onPlayers" | "onClosed">, watch = false) {
     this.leaveRoom(false);
     this.sim.pause(true);
     this.clearViews();
@@ -609,7 +613,7 @@ export class Game {
         this.hooks.onEvents(ev.map((e) => ({ ...e, name: this.views.get((e as { id?: number }).id ?? -1)?.species })));
       },
       onClosed: (reason) => h.onClosed(reason),
-    });
+    }, watch);
   }
 
   /** Back to the solo offline page. */

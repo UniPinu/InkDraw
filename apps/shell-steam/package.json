@@ -1,0 +1,17 @@
+{
+  "name": "@inkwild/shell-steam",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Inkwild for Steam (Windows, macOS, Linux, Steam Deck): the web client in Electron, with Steamworks.",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "pnpm --filter @inkwild/client build && electron .",
+    "smoke": "electron . --smoke"
+  },
+  "optionalDependencies": {
+    "steamworks.js": "^0.4.0"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0"
+  }
+}

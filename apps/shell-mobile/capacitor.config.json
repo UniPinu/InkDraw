@@ -1,0 +1,12 @@
+{
+  "appId": "com.inkwild.app",
+  "appName": "Inkwild",
+  "webDir": "../client/dist",
+  "backgroundColor": "#e9e3d5",
+  "ios": { "contentInset": "never", "allowsLinkPreview": false },
+  "android": { "allowMixedContent": false, "captureInput": true },
+  "plugins": {
+    "Haptics": {},
+    "Share": {}
+  }
+}

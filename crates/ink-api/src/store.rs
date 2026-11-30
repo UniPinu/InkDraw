@@ -44,6 +44,7 @@ pub struct DuelRow {
 #[derive(Default)]
 pub struct Mem {
     pub(crate) identity: crate::store_identity::MemIdentity,
+    pub(crate) admin: crate::admin::MemAdmin,
     pub(crate) entry_accounts: BTreeMap<i64, i64>,
     clips: BTreeMap<String, Clip>,
     entries: Vec<(i64, i64, String)>,
@@ -51,7 +52,6 @@ pub struct Mem {
     drawings: BTreeMap<i64, Vec<u8>>,
     recipes: BTreeMap<(i64, i32), StoredRecipe>,
     guardian: BTreeMap<i64, GuardianDecision>,
-    reviews: Vec<(i64, i64, String, String)>,
 }
 
 #[derive(Clone)]
@@ -152,7 +152,10 @@ impl Store {
                 .fetch_optional(p)
                 .await?
                 .map(|r| GuardianDecision { verdict: r.get(0), categories: r.get(1), reason: r.get(2), source: r.get(3) }),
-            Store::Mem(m) => m.lock().unwrap().guardian.get(&key(hash)).cloned(),
+            Store::Mem(m) => {
+                let m = m.lock().unwrap();
+                m.admin.verdicts.get(&hash).cloned().or_else(|| m.guardian.get(&key(hash)).cloned())
+            }
         })
     }
 
@@ -178,38 +181,6 @@ impl Store {
         Ok(())
     }
 
-    pub async fn enqueue_review(&self, hash: u64, reason: &str) -> anyhow::Result<()> {
-        match self {
-            Store::Pg(p) => {
-                sqlx::query("insert into review_queue (hash, reason) values ($1, $2)").bind(key(hash)).bind(reason).execute(p).await?;
-            }
-            Store::Mem(m) => {
-                let mut m = m.lock().unwrap();
-                let id = m.reviews.len() as i64 + 1;
-                m.reviews.push((id, key(hash), reason.to_string(), "open".into()));
-            }
-        }
-        Ok(())
-    }
-
-    pub async fn open_reviews(&self) -> anyhow::Result<Vec<(i64, u64, String)>> {
-        Ok(match self {
-            Store::Pg(p) => sqlx::query("select id, hash, reason from review_queue where status = 'open' order by id limit 100")
-                .fetch_all(p)
-                .await?
-                .into_iter()
-                .map(|r| (r.get::<i64, _>(0), r.get::<i64, _>(1) as u64, r.get::<String, _>(2)))
-                .collect(),
-            Store::Mem(m) => m
-                .lock()
-                .unwrap()
-                .reviews
-                .iter()
-                .filter(|r| r.3 == "open")
-                .map(|r| (r.0, r.1 as u64, r.2.clone()))
-                .collect(),
-        })
-    }
 }
 
 impl Store {

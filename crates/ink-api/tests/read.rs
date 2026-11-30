@@ -141,7 +141,7 @@ async fn guardian_block_stops_the_drawing_and_queues_review() {
     let strokes = encode_strokes(&quadruped(Ink::Red, 900, 900));
     let res = post_read(&app, strokes.clone()).await;
     assert_eq!(res["blocked"], true);
-    assert_eq!(store.open_reviews().await.unwrap().len(), 1);
+    assert_eq!(store.reviews("open").await.unwrap().len(), 1);
     let again = post_read(&app, strokes).await;
     assert_eq!(again["blocked"], true);
     assert_eq!(calls.load(Ordering::SeqCst), 2, "a blocked drawing is never sent again");

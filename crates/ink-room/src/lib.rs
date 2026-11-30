@@ -31,6 +31,10 @@ pub const HOLD_TICKS: u32 = 60 * TICK_HZ;
 pub const EMPTY_TICKS: u32 = 60 * TICK_HZ;
 const OUT_QUEUE: usize = 512;
 const PLACE_COOLDOWN_TICKS: u32 = 20;
+/// Spectators (stream overlays) per room; they don't take a player slot.
+pub const MAX_SPECTATORS: usize = 32;
+/// The player id spectators see in their Welcome.
+pub const SPECTATOR: u8 = 255;
 
 type Out = mpsc::Sender<Arc<Vec<u8>>>;
 
@@ -41,6 +45,7 @@ pub struct Config {
 
 enum Cmd {
     Join { name: String, resume: [u8; 16], out: Out, reply: oneshot::Sender<Result<u8, String>> },
+    Watch { out: Out, reply: oneshot::Sender<Result<u8, String>> },
     Leave { player: u8, out: Out },
     Place { player: u8, req: u32, strokes: Vec<u8>, recipe: Result<Recipe, String> },
     Erase { player: u8, x: f32, y: f32 },
@@ -90,7 +95,8 @@ async fn room_info(State(rooms): State<SharedRooms>, Path(code): Path<String>) -
 
 async fn ws_upgrade(State(rooms): State<SharedRooms>, Query(q): Query<HashMap<String, String>>, ws: WebSocketUpgrade) -> impl IntoResponse {
     let code = q.get("room").cloned().unwrap_or_else(|| "new".into());
-    ws.max_message_size(512 * 1024).on_upgrade(move |socket| connection(rooms, code, socket))
+    let watch = q.get("watch").is_some_and(|v| v == "1");
+    ws.max_message_size(512 * 1024).on_upgrade(move |socket| connection(rooms, code, watch, socket))
 }
 
 impl Rooms {
@@ -139,7 +145,7 @@ impl Rooms {
     }
 }
 
-async fn connection(rooms: SharedRooms, code: String, socket: WebSocket) {
+async fn connection(rooms: SharedRooms, code: String, watch: bool, socket: WebSocket) {
     let (mut sink, mut stream) = socket.split();
     let send_now = |m: ServerMsg| Message::Binary(m.encode().into());
     // The first frame must be Hello.
@@ -153,6 +159,10 @@ async fn connection(rooms: SharedRooms, code: String, socket: WebSocket) {
         let _ = sink.send(send_now(ServerMsg::Error { message: format!("protocol {version} unsupported; server speaks {PROTOCOL_VERSION}") })).await;
         return;
     }
+    if watch && code.eq_ignore_ascii_case("new") {
+        let _ = sink.send(send_now(ServerMsg::Error { message: "spectators join an existing room".into() })).await;
+        return;
+    }
     let Some((_code, room)) = rooms.get_or_create(&code) else {
         let _ = sink.send(send_now(ServerMsg::Error { message: "no such room".into() })).await;
         return;
@@ -160,7 +170,8 @@ async fn connection(rooms: SharedRooms, code: String, socket: WebSocket) {
     let (out_tx, mut out_rx) = mpsc::channel::<Arc<Vec<u8>>>(OUT_QUEUE);
     let (reply_tx, reply_rx) = oneshot::channel();
     let name: String = name.chars().filter(|c| !c.is_control()).take(24).collect();
-    if room.tx.send(Cmd::Join { name, resume, out: out_tx.clone(), reply: reply_tx }).await.is_err() {
+    let cmd = if watch { Cmd::Watch { out: out_tx.clone(), reply: reply_tx } } else { Cmd::Join { name, resume, out: out_tx.clone(), reply: reply_tx } };
+    if room.tx.send(cmd).await.is_err() {
         let _ = sink.send(send_now(ServerMsg::Error { message: "room closed".into() })).await;
         return;
     }
@@ -187,6 +198,8 @@ async fn connection(rooms: SharedRooms, code: String, socket: WebSocket) {
             continue;
         };
         match ClientMsg::decode(&b) {
+            // Spectators only watch.
+            Ok(ClientMsg::Place { .. } | ClientMsg::Erase { .. }) if player == SPECTATOR => {}
             Ok(ClientMsg::Place { req, strokes, kind }) => {
                 let rooms = rooms.clone();
                 let tx = room.tx.clone();
@@ -233,6 +246,7 @@ struct Room {
     seed: u32,
     world: World,
     players: [Option<Player>; MAX_PLAYERS],
+    spectators: Vec<Out>,
     spawns: BTreeMap<u32, SpawnRecord>,
     empty_since: Option<u32>,
     snap: Vec<f32>,
@@ -248,6 +262,7 @@ fn spawn_room(rooms: SharedRooms, code: String) -> RoomHandle {
         seed,
         world: World::new(seed as u64),
         players: [None, None, None, None],
+        spectators: Vec::new(),
         spawns: BTreeMap::new(),
         empty_since: Some(0),
         snap: Vec::new(),
@@ -296,6 +311,29 @@ impl Room {
         for p in 0..MAX_PLAYERS as u8 {
             self.send_raw(p, bytes.clone());
         }
+        // Spectators that can't keep up are simply dropped.
+        self.spectators.retain(|s| s.try_send(bytes.clone()).is_ok());
+    }
+
+    fn resync(&self) -> Vec<ServerMsg> {
+        let mut v = vec![ServerMsg::Welcome {
+            player: SPECTATOR,
+            token: [0; 16],
+            room: self.code.clone(),
+            seed: self.seed,
+            tick: self.world.tick,
+            terrain: self.world.terrain.clone(),
+        }];
+        v.extend(self.spawns.iter().map(|(id, r)| ServerMsg::Spawn {
+            id: *id,
+            tick: r.tick,
+            player: r.player,
+            origin: r.origin,
+            strokes: r.strokes.clone(),
+            recipe_json: r.recipe_json.clone(),
+        }));
+        v.push(self.players_msg());
+        v
     }
 
     fn players_msg(&self) -> ServerMsg {
@@ -358,6 +396,21 @@ impl Room {
                 self.broadcast(&pm);
                 self.update_count();
                 tracing::info!(room = %self.code, player = p, resumed, "joined");
+            }
+            Cmd::Watch { out, reply } => {
+                if self.spectators.len() >= MAX_SPECTATORS {
+                    let _ = reply.send(Err("too many spectators".into()));
+                    return;
+                }
+                let _ = reply.send(Ok(SPECTATOR));
+                for m in self.resync() {
+                    let _ = out.try_send(Arc::new(m.encode()));
+                }
+                self.spectators.push(out);
+                self.empty_since = None;
+            }
+            Cmd::Leave { player: SPECTATOR, out } => {
+                self.spectators.retain(|s| !s.same_channel(&out));
             }
             Cmd::Leave { player, out } => {
                 if let Some(pl) = self.players[player as usize].as_mut() {
@@ -462,7 +515,9 @@ impl Room {
             self.broadcast(&pm);
             self.update_count();
         }
-        let anyone = self.players.iter().any(|p| p.as_ref().is_some_and(|p| p.out.is_some()));
+        // A stream overlay keeps its room alive.
+        self.spectators.retain(|s| !s.is_closed());
+        let anyone = self.players.iter().any(|p| p.as_ref().is_some_and(|p| p.out.is_some())) || !self.spectators.is_empty();
         if anyone {
             self.empty_since = None;
         } else {

@@ -5,6 +5,7 @@
 //! HTTP/JSON except stroke and recipe payloads, which use the same compact
 //! binary formats as the WASM core.
 
+pub mod admin;
 pub mod arena;
 pub mod claude;
 pub mod glicko;
@@ -56,7 +57,11 @@ pub fn app(state: Shared) -> Router {
         .route("/v1/me", get(identity::me).patch(identity::rename))
         .route("/v1/lexicon", get(lexicon::list))
         .route("/v1/lexicon/discover", post(lexicon::discover))
-        .route("/v1/admin/reviews", get(reviews))
+        .route("/v1/admin/reviews", get(admin::queue))
+        .route("/v1/admin/reviews/{id}", post(admin::decide))
+        .route("/v1/admin/drawings/{hash}", get(admin::drawing_png))
+        .route("/v1/admin/audit", get(admin::audit))
+        .route("/v1/reports", post(admin::report))
         .layer(CorsLayer::permissive())
         .with_state(state)
 }
@@ -156,7 +161,7 @@ async fn read_drawing(State(s): State<Shared>, body: Bytes) -> Result<Json<Value
     };
     s.store.put_guardian(hash, &g).await?;
     if g.verdict != "safe" {
-        s.store.enqueue_review(hash, &format!("guardian {}: {} {}", g.verdict, g.categories.join(","), g.reason)).await?;
+        s.store.add_review(hash, &format!("guardian {}: {} {}", g.verdict, g.categories.join(","), g.reason), "guardian", None).await?;
     }
     if g.verdict == "block" {
         return Ok(Json(json!({ "blocked": true, "guardian": { "verdict": g.verdict, "categories": g.categories } })));
@@ -191,10 +196,6 @@ async fn read_drawing(State(s): State<Shared>, body: Bytes) -> Result<Json<Value
     }
 }
 
-async fn reviews(State(s): State<Shared>) -> Result<Json<Value>, ApiError> {
-    let open = s.store.open_reviews().await?;
-    Ok(Json(json!(open.iter().map(|(id, hash, reason)| json!({ "id": id, "hash": format!("{hash:016x}"), "reason": reason })).collect::<Vec<_>>())))
-}
 
 /// GET /v1/recipes/{hash} — the best stored recipe for a drawing, as binary.
 /// Rooms use this so a player can't place a recipe the Reader never produced.

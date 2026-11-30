@@ -57,8 +57,9 @@ export class RoomClient {
     room: string,
     name: string,
     private h: RoomHandlers,
+    watch = false,
   ) {
-    this.ws = new WebSocket(`${ROOM_URL}?room=${encodeURIComponent(room)}`);
+    this.ws = new WebSocket(`${ROOM_URL}?room=${encodeURIComponent(room)}${watch ? "&watch=1" : ""}`);
     this.ws.binaryType = "arraybuffer";
     this.ws.onopen = () => this.ws.send(encodeHello(name, room === "new" ? new Uint8Array(16) : loadToken(room.toUpperCase())));
     this.ws.onmessage = (e) => this.handle(decodeServer(e.data as ArrayBuffer));

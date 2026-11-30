@@ -1,0 +1,21 @@
+{
+  "name": "@inkwild/shell-mobile",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Inkwild for iOS and Android: the web client in Capacitor.",
+  "scripts": {
+    "sync": "pnpm --filter @inkwild/client build && cap sync",
+    "ios": "cap open ios",
+    "android": "cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7",
+    "@capacitor/core": "^7",
+    "@capacitor/haptics": "^7",
+    "@capacitor/ios": "^7",
+    "@capacitor/share": "^7"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7"
+  }
+}

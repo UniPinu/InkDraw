@@ -97,12 +97,16 @@ async fn four_players_share_a_room() {
             }
         }
     };
+    // Creatures choose when to rest, so watch for up to 12 s (240 snapshots).
     let mut moved = 0.0f32;
-    for _ in 0..60 {
+    for _ in 0..240 {
         if let ServerMsg::Snapshot { snap } = until(&mut b, 5, |m| matches!(m, ServerMsg::Snapshot { .. })).await {
             if let Some(x) = entity_x(&snap, id) {
                 moved = moved.max((x - first).abs());
             }
+        }
+        if moved > 20.0 {
+            break;
         }
     }
     assert!(moved > 20.0, "creature should walk: moved {moved} units");
@@ -140,4 +144,27 @@ async fn rejects_unknown_rooms_and_old_protocols() {
     send(&mut ws, ClientMsg::Hello { version: 99, name: "x".into(), resume: [0; 16] }).await;
     let ServerMsg::Error { message } = until(&mut ws, 5, |m| matches!(m, ServerMsg::Error { .. })).await else { unreachable!() };
     assert!(message.contains("unsupported"));
+}
+
+#[tokio::test]
+async fn spectators_watch_without_a_slot() {
+    let url = server().await;
+    let (mut a, _, _, code) = join(&url, "new", "Ada", [0; 16]).await;
+    let (mut watcher, _) = connect_async(format!("{url}?room={code}&watch=1")).await.unwrap();
+    send(&mut watcher, ClientMsg::Hello { version: PROTOCOL_VERSION, name: String::new(), resume: [0; 16] }).await;
+    let ServerMsg::Welcome { player, .. } = until(&mut watcher, 5, |m| matches!(m, ServerMsg::Welcome { .. })).await else { unreachable!() };
+    assert_eq!(player, ink_room::SPECTATOR);
+    // Spectators can't place.
+    send(&mut watcher, ClientMsg::Place { req: 1, strokes: encode_strokes(&quadruped(Ink::Graphite, 900, 1600)), kind: 255 }).await;
+    // Ada's drawing reaches the spectator.
+    send(&mut a, ClientMsg::Place { req: 2, strokes: encode_strokes(&quadruped(Ink::Red, 1500, 1600)), kind: 255 }).await;
+    let ServerMsg::Spawn { player, .. } = until(&mut watcher, 5, |m| matches!(m, ServerMsg::Spawn { .. })).await else { unreachable!() };
+    assert_eq!(player, 0, "only Ada's drawing spawned");
+    // Four players can still join: the spectator took no slot.
+    for n in ["B", "C", "D"] {
+        join(&url, &code, n, [0; 16]).await;
+    }
+    let (mut late, _) = connect_async(format!("{url}?room=new&watch=1")).await.unwrap();
+    send(&mut late, ClientMsg::Hello { version: PROTOCOL_VERSION, name: String::new(), resume: [0; 16] }).await;
+    let ServerMsg::Error { .. } = until(&mut late, 5, |m| matches!(m, ServerMsg::Error { .. })).await else { unreachable!() };
 }

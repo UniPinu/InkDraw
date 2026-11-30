@@ -632,3 +632,21 @@ kbd {
 .seg.tabs button {
   padding: 3px 10px;
 }
+
+/* Stream overlay (OBS browser source): transparent page, one caption. */
+html.overlay,
+html.overlay body,
+html.overlay #root {
+  background: transparent;
+}
+.overlay-invite {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(250, 247, 239, 0.92);
+  border: 2px solid var(--ink);
+  font-family: var(--hand);
+  font-size: 22px;
+}

@@ -24,7 +24,8 @@
       ],
       "port": 8787,
       "env": {
-        "DATABASE_URL": "postgres://inkwild@127.0.0.1:54329/inkwild"
+        "DATABASE_URL": "postgres://inkwild@127.0.0.1:54329/inkwild",
+        "INK_ADMIN_TOKEN": "dev-only-admin-token-0123456789"
       }
     },
     {
@@ -40,6 +41,18 @@
       "env": {
         "INK_API_URL": "http://localhost:8787"
       }
+    },
+    {
+      "name": "inkwild-admin",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "apps/admin/node_modules/vite/bin/vite.js",
+        "apps/admin",
+        "--port",
+        "5179",
+        "--strictPort"
+      ],
+      "port": 5179
     }
   ]
 }
