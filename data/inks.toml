@@ -1,0 +1,48 @@
+# Ink balance. Integers for anything economic: ink is counted in micro-units
+# (1 ink = 1_000_000). Physics values are floats in SI-ish units (metres, kg).
+# Every change here is a reviewed data diff that produces a new core version.
+
+[economy]
+page_budget = 40_000_000          # ink available on a fresh Page
+refill_per_tick = 1_000           # 0.06 ink per second at 60 Hz
+canvas_cap = 9_000_000            # most ink one drawing may hold (D3)
+
+[graphite]
+cost_per_unit = 1000              # micro-ink per world unit of line
+density = 2.4                     # black multiplies density
+hp_bonus = 30
+gravity_scale = 1.0
+
+[red]
+cost_per_unit = 1600
+density = 1.0
+hp_bonus = 0
+gravity_scale = 1.0
+heat_emit = 26                    # heat added per chemistry step to covered cells
+
+[blue]
+cost_per_unit = 1400
+density = 1.0
+hp_bonus = 0
+gravity_scale = 1.0
+wet_emit = 255
+
+[green]
+cost_per_unit = 1200
+density = 0.7
+hp_bonus = 10
+gravity_scale = 1.0
+ignite_heat = 110                 # green burns once its cell is this hot
+burn_ticks = 150
+
+[white]
+cost_per_unit = 1800
+density = 0.35
+hp_bonus = 0
+gravity_scale = -0.35             # white adds buoyancy: drawings float up
+
+[chemistry]
+heat_decay = 3
+wet_decay = 1
+heat_hurts = 150                  # creatures that aren't red take damage above this heat
+burn_damage = 1

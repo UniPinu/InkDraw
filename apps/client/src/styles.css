@@ -1,0 +1,524 @@
+:root {
+  --paper: #f3eee2;
+  --paper-2: #e9e3d5;
+  --ink: #2b2a2e;
+  --ink-soft: #5d5a56;
+  --muted: #7a746b;
+  --line: rgba(43, 42, 46, 0.18);
+  --accent: #8a3b12;
+  --good: #2f8f4e;
+  --bad: #c8372d;
+  --panel: rgba(250, 247, 239, 0.94);
+  --shadow: 0 2px 0 rgba(43, 42, 46, 0.12), 0 8px 24px rgba(43, 42, 46, 0.12);
+  --hand: "Caveat", "Segoe Print", "Bradley Hand", cursive;
+  --ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--paper-2);
+  color: var(--ink);
+  font-family: var(--ui);
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.app {
+  position: fixed;
+  inset: 0;
+  user-select: none;
+}
+
+.stage {
+  position: absolute;
+  inset: 0;
+}
+.stage canvas {
+  display: block;
+  cursor: crosshair;
+}
+
+/* ------------------------------------------------------------- top bar */
+
+.top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 16px;
+  pointer-events: none;
+}
+.top > * {
+  pointer-events: auto;
+}
+.brand {
+  display: flex;
+  flex-direction: column;
+  line-height: 1;
+}
+.logo {
+  font-family: var(--hand);
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+}
+.sub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.meter {
+  flex: 1;
+  max-width: 440px;
+  margin: 0 auto;
+}
+.meter-bar {
+  position: relative;
+  height: 12px;
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  background: var(--paper);
+  overflow: hidden;
+}
+.meter-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: repeating-linear-gradient(-45deg, var(--ink) 0 5px, #3d3b40 5px 8px);
+  transition: width 0.2s;
+}
+.meter-pend {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: #c99a2e;
+}
+.meter-pend.bad {
+  background: var(--bad);
+}
+.meter-cap {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  background: var(--accent);
+}
+.meter-text {
+  font-size: 12px;
+  margin-top: 4px;
+  text-align: center;
+  color: var(--ink-soft);
+}
+.meter-text .bad,
+.bad {
+  color: var(--bad);
+}
+
+.top-actions {
+  display: flex;
+  gap: 8px;
+}
+.ghost {
+  background: var(--panel);
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 13px;
+  box-shadow: var(--shadow);
+}
+.pill {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 5px;
+  margin-left: 4px;
+  border-radius: 9px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 11px;
+  text-align: center;
+}
+
+/* ------------------------------------------------------------- intro */
+
+.intro {
+  position: absolute;
+  top: 78px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(560px, calc(100% - 32px));
+  text-align: center;
+  pointer-events: none;
+  color: var(--ink-soft);
+}
+.intro h1 {
+  font-family: var(--hand);
+  font-size: clamp(30px, 5vw, 46px);
+  color: var(--ink);
+  margin: 0 0 6px;
+}
+.intro p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+kbd {
+  font-family: var(--ui);
+  font-size: 12px;
+  padding: 1px 6px;
+  border: 1.5px solid var(--ink);
+  border-radius: 6px;
+  background: var(--paper);
+}
+
+/* ------------------------------------------------------------- reading card */
+
+.card,
+.lexicon {
+  position: absolute;
+  background: var(--panel);
+  border: 2px solid var(--ink);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  padding: 12px 14px;
+}
+.card {
+  left: 16px;
+  top: 76px;
+  width: 290px;
+}
+.card.drying {
+  border-color: var(--accent);
+}
+.card-head {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.species {
+  font-family: var(--hand);
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1;
+}
+.muted {
+  color: var(--muted);
+  font-size: 12px;
+}
+.ink-dot {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid var(--ink);
+}
+.chips {
+  list-style: none;
+  padding: 0;
+  margin: 10px 0 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chips li {
+  font-size: 12px;
+  padding: 3px 8px;
+  border: 1.5px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+}
+.chips .ink-chip {
+  border-style: dashed;
+}
+.dry {
+  height: 4px;
+  background: var(--line);
+  border-radius: 2px;
+  overflow: hidden;
+  margin: 6px 0 10px;
+}
+.dry > div {
+  height: 100%;
+  background: var(--accent);
+}
+.fix {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.seg {
+  display: flex;
+  border: 1.5px solid var(--ink);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.seg button {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  padding: 6px 2px;
+  font-size: 12px;
+  border-right: 1px solid var(--line);
+}
+.seg button:last-child {
+  border-right: 0;
+}
+.seg button.on {
+  background: var(--ink);
+  color: var(--paper);
+}
+.link {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-size: 12px;
+  text-decoration: underline;
+  color: var(--ink-soft);
+}
+
+/* ------------------------------------------------------------- lexicon */
+
+.lexicon {
+  right: 16px;
+  top: 76px;
+  width: 320px;
+  max-height: calc(100% - 200px);
+  overflow: auto;
+}
+.lex-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.lexicon h2 {
+  font-family: var(--hand);
+  font-size: 30px;
+  margin: 0 0 8px;
+}
+.lexicon ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.lexicon li {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 0;
+  border-top: 1px dashed var(--line);
+}
+.lexicon .species {
+  font-size: 22px;
+}
+
+/* ------------------------------------------------------------- toolbar */
+
+.toolbar {
+  position: absolute;
+  left: 50%;
+  bottom: 34px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 10px 8px 14px;
+  background: var(--panel);
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  box-shadow: var(--shadow);
+  max-width: calc(100% - 32px);
+}
+.palette {
+  display: flex;
+  gap: 8px;
+}
+.swatch {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid var(--ink);
+  padding: 0;
+  position: relative;
+}
+.swatch.on {
+  box-shadow: 0 0 0 3px var(--paper), 0 0 0 5px var(--ink);
+}
+/* Swatches carry the same texture as the ink line, not just its colour. */
+.sw-graphite {
+  background: #2b2a2e;
+}
+.sw-red {
+  background: radial-gradient(circle, #ffe7d6 2px, transparent 2.5px) 0 0 / 8px 8px, #c8372d;
+}
+.sw-blue {
+  background: linear-gradient(90deg, transparent 45%, #bad3ff 45% 55%, transparent 55%), #2f63b8;
+}
+.sw-green {
+  background: repeating-linear-gradient(45deg, transparent 0 4px, #dcf3c8 4px 5.5px), #2f8f4e;
+}
+.sw-white {
+  background: repeating-linear-gradient(90deg, #fbfaf5 0 5px, #9aa1ab 5px 7px);
+}
+.tools {
+  display: flex;
+  gap: 6px;
+}
+.tools button {
+  border: 1.5px solid var(--ink);
+  background: transparent;
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 13px;
+}
+.tools button.on {
+  background: var(--ink);
+  color: var(--paper);
+}
+.primary {
+  border: 2px solid var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+  border-radius: 999px;
+  padding: 9px 18px;
+  font-family: var(--hand);
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------- toasts & status */
+
+.toasts {
+  position: absolute;
+  bottom: 104px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+.toast {
+  background: var(--ink);
+  color: var(--paper);
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  box-shadow: var(--shadow);
+  animation: pop 0.25s ease-out;
+}
+.toast.good {
+  background: var(--good);
+}
+.toast.warn {
+  background: var(--bad);
+}
+@keyframes pop {
+  from {
+    transform: translateY(8px);
+    opacity: 0;
+  }
+}
+
+.status {
+  position: absolute;
+  bottom: 6px;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  padding: 0 16px;
+}
+
+/* ------------------------------------------------------------- small screens */
+
+@media (max-width: 720px) {
+  .top {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .meter {
+    order: 3;
+    flex-basis: 100%;
+    max-width: none;
+  }
+  .top-actions {
+    margin-left: auto;
+  }
+  .card,
+  .lexicon {
+    left: 16px;
+    right: 16px;
+    width: auto;
+    top: 112px;
+  }
+  .toolbar {
+    flex-wrap: wrap;
+    justify-content: center;
+    border-radius: 18px;
+    bottom: 40px;
+    gap: 8px;
+  }
+  .status span:nth-child(4) {
+    display: none;
+  }
+  .intro {
+    top: 120px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast {
+    animation: none;
+  }
+}
+
+.rotate-hint {
+  display: none;
+}
+@media (orientation: portrait) and (max-width: 720px) {
+  .rotate-hint {
+    display: block;
+    position: absolute;
+    top: 64%;
+    left: 16px;
+    right: 16px;
+    text-align: center;
+    font-family: var(--hand);
+    font-size: 22px;
+    color: var(--muted);
+    pointer-events: none;
+  }
+}

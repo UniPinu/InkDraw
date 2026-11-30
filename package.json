@@ -1,0 +1,14 @@
+{
+  "name": "inkwild",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:wasm": "cargo build --release -p ink-wasm --target wasm32-unknown-unknown && node scripts/copy-wasm.mjs",
+    "dev": "pnpm build:wasm && pnpm --filter @inkwild/client dev",
+    "build": "pnpm build:wasm && pnpm --filter @inkwild/client build",
+    "test": "cargo test --release --workspace && pnpm build:wasm && node scripts/determinism.mjs && pnpm --filter @inkwild/client typecheck",
+    "determinism": "node scripts/determinism.mjs",
+    "bench": "cargo run --release -p ink-sim -- bench 40"
+  },
+  "packageManager": "pnpm@10.8.1"
+}

@@ -1,0 +1,14 @@
+[package]
+name = "ink-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ink-geom = { path = "../ink-geom" }
+ink-reader = { path = "../ink-reader" }
+rapier2d.workspace = true
+libm.workspace = true
+
+[build-dependencies]
+toml = "1.2"

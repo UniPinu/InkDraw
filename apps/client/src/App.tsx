@@ -1,0 +1,342 @@
+import { useEffect, useRef } from "react";
+import nativeGolden from "./wasm/golden.json";
+import { KIND_AS_READ, KIND_CODES, type GameEvent, type KindName, type Recipe } from "./core/protocol";
+import { Sim } from "./core/sim";
+import { INKS, INK_BY_NAME } from "./core/strokes";
+import { Game } from "./game/Game";
+import { useUI } from "./store";
+
+const MICRO = 1_000_000;
+const fmtInk = (micro: number) => (micro / MICRO).toFixed(1);
+
+function pageSeed(): number {
+  const q = new URLSearchParams(location.search).get("page");
+  const n = q ? parseInt(q, 36) : NaN;
+  return Number.isFinite(n) ? n >>> 0 : (Math.random() * 2 ** 31) >>> 0;
+}
+
+function describe(r: Recipe): string[] {
+  if (r.kind !== "creature") {
+    return [{ rigid: "rigid object", rope: "rope: sags and swings", boulder: "solid lump" }[r.kind as Exclude<KindName, "creature">]];
+  }
+  const count: Record<string, number> = {};
+  for (const m of r.marks) if (m.kind !== "body") count[m.kind] = (count[m.kind] ?? 0) + 1;
+  const label: Record<string, [string, string]> = {
+    leg: ["leg", "legs"],
+    wing: ["wing", "wings"],
+    eye: ["eye", "eyes"],
+    tail: ["tail", "tails"],
+    head: ["head", "heads"],
+    spike: ["spike (bites)", "spikes (bite)"],
+  };
+  return Object.entries(count).map(([k, n]) => `${n} ${label[k][n === 1 ? 0 : 1]}`);
+}
+
+export default function App() {
+  const host = useRef<HTMLDivElement>(null);
+  const game = useRef<Game | null>(null);
+  const sim = useRef<Sim | null>(null);
+  const ui = useUI();
+
+  useEffect(() => {
+    const s = new Sim();
+    sim.current = s;
+    const st = useUI.getState;
+    const g = new Game(host.current!, s, {
+      onPending: (count, cost) => st().set({ pendingCount: count, pendingCost: cost }),
+      onFirstStroke: () => !st().hasDrawn && st().set({ hasDrawn: true }),
+      onReading: (reading, drying) => st().set({ reading, drying, override: drying ? null : st().override }),
+      onDryProgress: (p) => st().set({ dryProgress: p }),
+      getOverride: () => {
+        const o = st().override;
+        return o ? KIND_CODES[o] : KIND_AS_READ;
+      },
+      onSpawned: (r) => {
+        const first = st().discover({
+          signature: r.recipe.signature,
+          species: r.recipe.species,
+          kind: r.recipe.kind,
+          ink: r.recipe.ink,
+          marks: describe(r.recipe).join(", "),
+        });
+        if (first) st().toast(`First discovery: ${r.recipe.species}!`, "good");
+        else st().toast(r.recipe.kind === "creature" ? `${r.recipe.species} came alive` : `${r.recipe.species} placed`, "info");
+      },
+      onSpawnFailed: (r) => {
+        if (r.error === "not_enough_ink") st().toast(`Not enough ink: needs ${fmtInk(r.need ?? 0)}, you have ${fmtInk(r.have ?? 0)}`, "warn");
+        else if (r.error === "over_canvas_cap") st().toast(`Too much ink in one drawing (cap ${fmtInk(r.cap ?? 0)})`, "warn");
+        else st().toast(`Couldn't bring that to life (${r.error})`, "warn");
+      },
+      onStats: ({ tick, hash, fps, entities, ink }) => st().set({ stats: { tick, hash, fps, entities }, inkLeft: ink * MICRO }),
+      onEvents: (evs) => evs.forEach((e) => eventToast(e)),
+      onReady: (info) => st().set({ info, inkLeft: info.pageBudget }),
+    });
+    game.current = g;
+    s.onError = (m) => st().toast(`Simulation error: ${m}`, "warn");
+    let alive = true;
+    g.init().then(() => {
+      if (!alive) return;
+      const seed = pageSeed();
+      s.init(seed);
+      g.setTool("draw");
+    });
+    const vis = () => s.pause(document.hidden);
+    document.addEventListener("visibilitychange", vis);
+    return () => {
+      alive = false;
+      document.removeEventListener("visibilitychange", vis);
+      g.destroy();
+      s.dispose();
+    };
+  }, []);
+
+  function eventToast(e: GameEvent & { name?: string }) {
+    const t = useUI.getState().toast;
+    const name = e.name ?? ("species" in e ? e.species : "Something");
+    switch (e.type) {
+      case "ignite":
+        t(`${name} caught fire!`, "warn");
+        break;
+      case "extinguish":
+        t(`${name}: fire out`, "info");
+        break;
+      case "burned":
+        t(`${e.species} burned to ash`, "warn");
+        break;
+      case "faded":
+        t(`${e.species} faded from the page`, "info");
+        break;
+    }
+  }
+
+  // Keyboard: Enter brings to life, Ctrl/Cmd+Z undoes, 1-5 pick inks, E/D tools.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.tagName === "INPUT") return;
+      const g = game.current;
+      if (!g) return;
+      if (e.key === "Enter") void g.bringToLife();
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        g.undo();
+      } else if (e.key === "Escape") g.clearDrawing();
+      else if (/^[1-5]$/.test(e.key)) pickInk(Number(e.key) - 1);
+      else if (e.key.toLowerCase() === "e") pickTool("erase");
+      else if (e.key.toLowerCase() === "d") pickTool("draw");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  function pickInk(i: number) {
+    if (game.current) game.current.ink = i;
+    useUI.getState().set({ ink: i });
+    pickTool("draw");
+  }
+  function pickTool(t: "draw" | "erase") {
+    game.current?.setTool(t);
+    useUI.getState().set({ tool: t });
+  }
+
+  async function checkDeterminism() {
+    if (!sim.current) return;
+    ui.set({ golden: null });
+    const r = await sim.current.golden(nativeGolden.ticks);
+    ui.set({ golden: { ...r, ok: r.hash === nativeGolden.hash } });
+  }
+
+  function newPage() {
+    const seed = (Math.random() * 2 ** 31) >>> 0;
+    history.replaceState(null, "", `?page=${seed.toString(36)}`);
+    ui.set({ reading: null });
+    game.current?.newPage(seed);
+  }
+
+  const budget = ui.info?.pageBudget ?? 1;
+  const cap = ui.info?.canvasCap ?? 1;
+  const leftPct = Math.min(100, (ui.inkLeft / budget) * 100);
+  const pendPct = Math.min(leftPct, (ui.pendingCost / budget) * 100);
+  const overCap = ui.pendingCost > cap;
+  const short = ui.pendingCost > ui.inkLeft;
+  const r = ui.reading?.recipe;
+  const kinds: KindName[] = ["creature", "rigid", "rope", "boulder"];
+
+  return (
+    <div className="app">
+      <div className="stage" ref={host} />
+
+      <header className="top">
+        <div className="brand">
+          <span className="logo">Inkwild</span>
+          <span className="sub">Zero · page {ui.info ? ui.info.seed.toString(36) : "…"}</span>
+        </div>
+        <div className="meter" role="meter" aria-label="Ink left" aria-valuemin={0} aria-valuemax={budget / MICRO} aria-valuenow={ui.inkLeft / MICRO}>
+          <div className="meter-bar">
+            <div className="meter-fill" style={{ width: `${leftPct}%` }} />
+            <div className={`meter-pend ${short || overCap ? "bad" : ""}`} style={{ left: `${leftPct - pendPct}%`, width: `${pendPct}%` }} />
+            <div className="meter-cap" style={{ left: `${Math.min(100, (cap / budget) * 100)}%` }} title="Most ink one drawing can hold" />
+          </div>
+          <div className="meter-text">
+            <b>{fmtInk(ui.inkLeft)}</b> ink
+            {ui.pendingCount > 0 && (
+              <span className={short || overCap ? "bad" : ""}>
+                {" "}
+                · drawing {fmtInk(ui.pendingCost)}
+                {overCap ? " (over cap)" : ""}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="top-actions">
+          <button className="ghost" onClick={() => ui.set({ showLexicon: !ui.showLexicon })} aria-expanded={ui.showLexicon}>
+            Lexicon <span className="pill">{ui.lexicon.length}</span>
+          </button>
+          <button className="ghost" onClick={newPage}>
+            New page
+          </button>
+        </div>
+      </header>
+
+      {!ui.hasDrawn && (
+        <div className="intro" aria-live="polite">
+          <h1>Draw something. It comes alive.</h1>
+          <p>
+            A closed shape for a body, lines down for <b>legs</b>, up for <b>wings</b>, a dot for an <b>eye</b>, a zigzag to <b>bite</b>.
+            A single line is a <b>plank</b>; a curvy one is a <b>rope</b>. Then press <kbd>Bring to life</kbd>.
+          </p>
+        </div>
+      )}
+
+      {r && (
+        <aside className={`card ${ui.drying ? "drying" : ""}`} aria-live="polite">
+          <div className="card-head">
+            <span className="ink-dot" style={{ background: INK_BY_NAME[r.ink].css }} />
+            <div>
+              <div className="species">{r.species}</div>
+              <div className="muted">
+                Read as {r.kind} · {r.confidence}% sure
+              </div>
+            </div>
+          </div>
+          <ul className="chips">
+            {describe(r).map((d) => (
+              <li key={d}>{d}</li>
+            ))}
+            <li className="ink-chip">{INK_BY_NAME[r.ink].effect}</li>
+          </ul>
+          {ui.drying ? (
+            <>
+              <div className="dry">
+                <div style={{ width: `${ui.dryProgress * 100}%` }} />
+              </div>
+              <div className="fix">
+                <span className="muted">Not right? It's a…</span>
+                <div className="seg">
+                  {kinds.map((k) => (
+                    <button
+                      key={k}
+                      className={(ui.override ?? r.kind) === k ? "on" : ""}
+                      onClick={() => ui.set({ override: k === r.kind ? null : k })}
+                      disabled={(k === "creature" || k === "boulder") && !r.marks.some((m) => m.kind === "body")}
+                    >
+                      {k}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          ) : (
+            <button className="link" onClick={() => ui.set({ reading: null })}>
+              Dismiss
+            </button>
+          )}
+        </aside>
+      )}
+
+      {ui.showLexicon && (
+        <aside className="lexicon" aria-label="Lexicon">
+          <div className="lex-head">
+            <h2>Lexicon</h2>
+            <button className="link" onClick={() => ui.set({ showLexicon: false })} aria-label="Close Lexicon">
+              Close
+            </button>
+          </div>
+          {ui.lexicon.length === 0 ? (
+            <p className="muted">Species you discover are recorded here. Draw a creature to make your first discovery.</p>
+          ) : (
+            <ul>
+              {ui.lexicon.map((l) => (
+                <li key={l.signature}>
+                  <span className="ink-dot" style={{ background: INK_BY_NAME[l.ink].css }} />
+                  <div>
+                    <div className="species">{l.species}</div>
+                    <div className="muted">
+                      {l.kind}
+                      {l.marks ? ` · ${l.marks}` : ""} · drawn {l.count}×
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </aside>
+      )}
+
+      <nav className="toolbar" aria-label="Tools">
+        <div className="palette" role="radiogroup" aria-label="Ink">
+          {INKS.map((ink, i) => (
+            <button
+              key={ink.name}
+              role="radio"
+              aria-checked={ui.ink === i && ui.tool === "draw"}
+              aria-label={`${ink.label} ink: ${ink.effect}`}
+              title={`${ink.label} (${i + 1}) — ${ink.effect}`}
+              className={`swatch sw-${ink.name} ${ui.ink === i && ui.tool === "draw" ? "on" : ""}`}
+              onClick={() => pickInk(i)}
+            />
+          ))}
+        </div>
+        <div className="tools">
+          <button className={ui.tool === "erase" ? "on" : ""} onClick={() => pickTool(ui.tool === "erase" ? "draw" : "erase")} title="Erase a drawing (E)">
+            Erase
+          </button>
+          <button onClick={() => game.current?.undo()} disabled={ui.pendingCount === 0 || ui.drying} title="Undo stroke (Ctrl+Z)">
+            Undo
+          </button>
+          <button onClick={() => game.current?.clearDrawing()} disabled={ui.pendingCount === 0 || ui.drying} title="Clear drawing (Esc)">
+            Clear
+          </button>
+        </div>
+        <button className="primary" onClick={() => void game.current?.bringToLife()} disabled={ui.pendingCount === 0 || ui.drying} title="Bring to life (Enter)">
+          {ui.drying ? "Drying…" : "Bring to life"}
+        </button>
+      </nav>
+
+      <div className="rotate-hint">Turn your phone sideways for a bigger page</div>
+
+      <div className="toasts" aria-live="polite">
+        {ui.toasts.map((t) => (
+          <div key={t.id} className={`toast ${t.tone}`}>
+            {t.text}
+          </div>
+        ))}
+      </div>
+
+      <footer className="status">
+        <span>tick {ui.stats.tick}</span>
+        <span title="64-bit hash of the whole simulation state">state {ui.stats.hash.slice(0, 8)}</span>
+        <span>{Math.round(ui.stats.fps)} fps</span>
+        <span>
+          core {ui.info?.coreVersion ?? "…"} · reader v{ui.info?.readerVersion ?? "…"} · offline
+        </span>
+        <button className="link" onClick={checkDeterminism} title={`Replays the golden session (${nativeGolden.ticks} ticks) in this browser and compares with the native build`}>
+          {ui.golden
+            ? ui.golden.ok
+              ? `✓ matches native (${ui.golden.hash.slice(0, 8)}, ${Math.round(ui.golden.ms)} ms)`
+              : `✗ differs from native: ${ui.golden.hash.slice(0, 8)} vs ${nativeGolden.hash.slice(0, 8)}`
+            : "Check determinism"}
+        </button>
+      </footer>
+    </div>
+  );
+}

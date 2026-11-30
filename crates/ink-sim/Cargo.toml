@@ -1,0 +1,10 @@
+[package]
+name = "ink-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ink-core = { path = "../ink-core" }
+ink-geom = { path = "../ink-geom" }
+ink-reader = { path = "../ink-reader" }

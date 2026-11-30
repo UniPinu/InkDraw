@@ -1,0 +1,38 @@
+# Mark balance. Abilities come from Mark size and ink spent, always with
+# diminishing returns: bonus = max * x / (x + half).
+
+[body]
+base_hp = 40
+hp_per_ink_max = 80               # extra hp from ink spent, approaching this
+hp_per_ink_half = 4.0             # ink at which half of hp_per_ink_max is reached
+
+[leg]
+speed_max = 4.8                   # m/s bonus from legs, approached asymptotically
+speed_half = 2.0                  # legs giving half the bonus
+base_speed = 0.8
+jump_impulse = 5.5                # per kg, needs at least two legs
+accel = 0.25                      # fraction of speed error corrected per tick
+
+[wing]
+lift_half = 0.9                   # wing length / body perimeter giving half lift
+lift_to_fly = 0.42                # lift needed to take off
+fly_speed = 4.2
+stamina_ticks = 420               # time aloft before it must land and rest
+
+[tail]
+balance = 0.15                    # each tail adds stability (less knockback)
+
+[spike]
+bite_damage = 14
+bite_damage_half = 1.5
+bite_reach = 0.9                  # metres beyond body edge
+bite_cooldown = 50
+
+[slither]
+hop_impulse = 3.2
+hop_every = 40
+speed = 1.1
+
+[senses]
+eye_range = 9.0                   # metres a creature with eyes can spot prey
+blind_range = 3.5

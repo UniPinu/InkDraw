@@ -1,0 +1,8 @@
+[package]
+name = "ink-reader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ink-geom = { path = "../ink-geom" }

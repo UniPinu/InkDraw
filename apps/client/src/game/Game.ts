@@ -1,0 +1,535 @@
+// The game canvas: PixiJS v8 (WebGPU, WebGL2 fallback). It renders snapshots
+// from the worker and captures ink; it holds no game rules of its own.
+
+import { Application, Container, Graphics, SmoothGraphics, Text, TilingSprite } from "pixi.js";
+import { KIND_AS_READ, type GameEvent, type InitInfo, type MarkName, type ReadResult, type SpawnResult } from "../core/protocol";
+import type { Sim } from "../core/sim";
+import { MAX_POINTS, MAX_STROKES, OneEuro, WORLD_H, WORLD_W, encodeStrokes, quantize, strokeCost, type Pt, type Stroke } from "../core/strokes";
+import { drawInk } from "./ink";
+import { paperTexture } from "./paper";
+
+const BASE_WIDTH = 9;
+const DRY_MS = 1500;
+
+/** A stroke being drawn or waiting to be brought to life. */
+interface PendingStroke extends Stroke {
+  disp: Pt[];
+  width: number;
+}
+
+interface View {
+  id: number;
+  kind: string;
+  ink: number;
+  species: string;
+  root: Container;
+  parts: { c: Container; kind: MarkName }[];
+  rope?: SmoothGraphics;
+  ropeWidth: number;
+  hp?: Graphics;
+  hpFrac: number;
+  top: number;
+  seen: boolean;
+  age: number;
+  dying: number;
+}
+
+export interface GameHooks {
+  onPending(count: number, cost: number): void;
+  onFirstStroke(): void;
+  onReading(r: ReadResult | null, drying: boolean): void;
+  onDryProgress(p: number): void;
+  getOverride(): number;
+  onSpawned(r: Extract<SpawnResult, { ok: true }>): void;
+  onSpawnFailed(r: Extract<SpawnResult, { ok: false }>): void;
+  onStats(s: { tick: number; hash: string; fps: number; entities: number; ink: number }): void;
+  onEvents(ev: (GameEvent & { name?: string })[]): void;
+  onReady(info: InitInfo): void;
+}
+
+const Z: Record<MarkName, number> = { wing: 0, leg: 1, tail: 1, body: 2, head: 3, spike: 3, eye: 4 };
+
+export class Game {
+  app = new Application();
+  private world = new Container();
+  private terrainG = new SmoothGraphics();
+  private entityLayer = new Container();
+  private fxG = new Graphics();
+  private hudLayer = new Container();
+  private pendingG = new SmoothGraphics();
+  private liveG = new SmoothGraphics();
+  private glyphLayer = new Container();
+  private views = new Map<number, View>();
+  private pending: PendingStroke[] = [];
+  private live: PendingStroke | null = null;
+  private predicted: Pt[] = [];
+  private fx = new OneEuro();
+  private fy = new OneEuro();
+  private activePointer: number | null = null;
+  private lastPen = -1e9;
+  private pressureSum = 0;
+  private pressureN = 0;
+  private lastFrame: unknown = null;
+  private info: InitInfo | null = null;
+  private drying = false;
+  private frameNo = 0;
+  private destroyed = false;
+  ink = 0;
+  tool: "draw" | "erase" = "draw";
+
+  constructor(
+    private host: HTMLElement,
+    private sim: Sim,
+    private hooks: GameHooks,
+  ) {}
+
+  async init() {
+    await this.app.init({
+      resizeTo: this.host,
+      background: "#e9e3d5",
+      antialias: true,
+      autoDensity: true,
+      resolution: Math.min(window.devicePixelRatio || 1, 2),
+      preference: "webgpu",
+    });
+    if (this.destroyed) return;
+    this.host.appendChild(this.app.canvas);
+    this.app.canvas.style.touchAction = "none";
+    this.app.canvas.setAttribute("aria-label", "Drawing page. Draw with mouse, finger or pen.");
+
+    const paper = new TilingSprite({ texture: paperTexture(), width: WORLD_W, height: WORLD_H });
+    const frame = new Graphics().rect(0, 0, WORLD_W, WORLD_H).stroke({ width: 6, color: 0x2b2a2e, alpha: 0.5 });
+    this.world.addChild(paper, this.terrainG, this.entityLayer, this.fxG, this.hudLayer, this.pendingG, this.liveG, this.glyphLayer, frame);
+    this.app.stage.addChild(this.world);
+    this.fit();
+    this.app.renderer.on("resize", () => this.fit());
+    const ro = new ResizeObserver(() => this.app.queueResize());
+    ro.observe(this.host);
+    this.cleanup.push(() => ro.disconnect());
+
+    this.bindPointer();
+    this.app.ticker.add(() => this.tick());
+
+    this.sim.onReady = (info) => {
+      this.info = info;
+      this.clearViews();
+      this.drawTerrain(info.terrain);
+      this.hooks.onReady(info);
+      this.emitPending();
+    };
+    this.sim.onEvents = (ev) => this.hooks.onEvents(ev.map((e) => ({ ...e, name: this.views.get((e as { id?: number }).id ?? -1)?.species })));
+  }
+
+  private cleanup: (() => void)[] = [];
+
+  destroy() {
+    this.destroyed = true;
+    this.cleanup.forEach((f) => f());
+    try {
+      this.app.destroy({ removeView: true }, { children: true });
+    } catch {
+      /* init never finished */
+    }
+  }
+
+  private fit() {
+    const { width, height } = this.app.screen;
+    const s = Math.min(width / WORLD_W, height / WORLD_H);
+    this.world.scale.set(s);
+    this.world.position.set((width - WORLD_W * s) / 2, (height - WORLD_H * s) / 2);
+  }
+
+  // ---------------------------------------------------------------- terrain
+
+  private drawTerrain(t: [number, number][]) {
+    const g = this.terrainG;
+    g.clear();
+    const ground = t.slice(1, -1).map(([x, y]) => ({ x, y }));
+    // Distant hills, faint, for depth.
+    const far: Pt[] = [];
+    for (let x = 0; x <= WORLD_W; x += 64) far.push({ x, y: 1560 + Math.sin(x / 520 + this.info!.seed) * 70 + Math.sin(x / 170) * 18 });
+    drawInk(g, far, 0, 5, 0.18);
+    // Ground body and hatching.
+    g.poly([...ground.flatMap((p) => [p.x, p.y]), WORLD_W, WORLD_H, 0, WORLD_H]).fill({ color: 0xe4dac4, alpha: 0.9 });
+    for (let i = 1; i < ground.length; i++) {
+      const a = ground[i - 1];
+      const b = ground[i];
+      if (Math.abs(b.x - a.x) < 1) continue;
+      for (let x = Math.ceil(a.x / 26) * 26; x < b.x; x += 26) {
+        const y = a.y + ((b.y - a.y) * (x - a.x)) / (b.x - a.x);
+        g.moveTo(x + 4, y + 16).lineTo(x - 20, y + 48);
+      }
+    }
+    g.stroke({ width: 2.2, color: 0x2b2a2e, alpha: 0.28, cap: "round" });
+    drawInk(g, ground, 0, 11, 1, false);
+  }
+
+  // ---------------------------------------------------------------- input
+
+  private toWorld(e: PointerEvent): Pt {
+    const p = this.world.toLocal({ x: e.offsetX, y: e.offsetY });
+    return { x: p.x, y: p.y };
+  }
+
+  private bindPointer() {
+    const c = this.app.canvas;
+    const down = (e: PointerEvent) => {
+      if (e.pointerType === "pen") this.lastPen = performance.now();
+      if (e.pointerType === "touch" && performance.now() - this.lastPen < 1500) return; // palm rejection
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      const p = this.toWorld(e);
+      if (this.tool === "erase") {
+        void this.sim.erase(p.x, p.y);
+        return;
+      }
+      if (this.drying || this.activePointer !== null) return;
+      if (this.pending.length >= MAX_STROKES) return;
+      e.preventDefault();
+      try {
+        c.setPointerCapture(e.pointerId);
+      } catch {
+        /* synthetic or already-released pointer */
+      }
+      this.activePointer = e.pointerId;
+      this.fx = new OneEuro();
+      this.fy = new OneEuro();
+      this.pressureSum = 0;
+      this.pressureN = 0;
+      this.live = { ink: this.ink, pts: [], disp: [], width: BASE_WIDTH };
+      this.addPoint(e);
+      this.hooks.onFirstStroke();
+    };
+    const move = (e: PointerEvent) => {
+      if (e.pointerId !== this.activePointer || !this.live) return;
+      const evs = e.getCoalescedEvents?.() ?? [];
+      for (const ce of evs.length ? evs : [e]) this.addPoint(ce);
+      this.predicted = (e.getPredictedEvents?.() ?? []).map((pe) => this.toWorld(pe));
+      if (this.live.pts.length >= MAX_POINTS) this.finishStroke();
+      else this.drawLive();
+    };
+    const up = (e: PointerEvent) => {
+      if (e.pointerId !== this.activePointer) return;
+      this.finishStroke();
+    };
+    c.addEventListener("pointerdown", down);
+    c.addEventListener("pointermove", move);
+    c.addEventListener("pointerup", up);
+    c.addEventListener("pointercancel", up);
+    this.cleanup.push(() => {
+      c.removeEventListener("pointerdown", down);
+      c.removeEventListener("pointermove", move);
+      c.removeEventListener("pointerup", up);
+      c.removeEventListener("pointercancel", up);
+    });
+  }
+
+  private addPoint(e: PointerEvent) {
+    const s = this.live!;
+    const p = this.toWorld(e);
+    const q = quantize(p);
+    const last = s.pts[s.pts.length - 1];
+    if (last && Math.hypot(q.x - last.x, q.y - last.y) < 2.5) return;
+    s.pts.push(q);
+    s.disp.push({ x: this.fx.filter(p.x, e.timeStamp), y: this.fy.filter(p.y, e.timeStamp) });
+    if (e.pointerType === "pen" && e.pressure > 0) {
+      this.pressureSum += e.pressure;
+      this.pressureN++;
+      s.width = BASE_WIDTH * (0.55 + (this.pressureSum / this.pressureN) * 0.9);
+    }
+  }
+
+  private drawLive() {
+    const g = this.liveG;
+    g.clear();
+    if (!this.live) return;
+    drawInk(g, [...this.live.disp, ...this.predicted], this.live.ink, this.live.width);
+  }
+
+  private finishStroke() {
+    if (this.live && this.live.pts.length > 0) {
+      // End exactly where the pen lifted.
+      this.live.disp[this.live.disp.length - 1] = { ...this.live.pts[this.live.pts.length - 1] };
+      this.pending.push(this.live);
+    }
+    this.live = null;
+    this.predicted = [];
+    this.activePointer = null;
+    this.liveG.clear();
+    this.redrawPending();
+    this.emitPending();
+  }
+
+  private redrawPending(alpha = 1) {
+    const g = this.pendingG;
+    g.clear();
+    for (const s of this.pending) drawInk(g, s.disp, s.ink, s.width, alpha);
+  }
+
+  private emitPending() {
+    const cost = this.pending.reduce((a, s) => a + strokeCost(s, this.info?.inkCost ?? []), 0);
+    this.hooks.onPending(this.pending.length, cost);
+  }
+
+  undo() {
+    if (this.drying) return;
+    this.pending.pop();
+    this.redrawPending();
+    this.emitPending();
+  }
+
+  clearDrawing() {
+    if (this.drying) return;
+    this.pending = [];
+    this.redrawPending();
+    this.emitPending();
+  }
+
+  // ---------------------------------------------------------------- bring to life
+
+  async bringToLife() {
+    if (this.drying || this.pending.length === 0) return;
+    this.drying = true;
+    const strokes = this.pending.slice();
+    const reading = await this.sim.read(encodeStrokes(strokes));
+    this.hooks.onReading(reading, true);
+    if (reading) this.showGlyphs(reading);
+    // Drying: the on-device reading shows at once; the ink sets over 1.5 s.
+    const t0 = performance.now();
+    await new Promise<void>((resolve) => {
+      const step = () => {
+        const p = Math.min(1, (performance.now() - t0) / DRY_MS);
+        this.hooks.onDryProgress(p);
+        this.pendingG.alpha = 0.55 + 0.45 * Math.abs(Math.cos(p * Math.PI * 3));
+        if (p >= 1 || this.destroyed) resolve();
+        else setTimeout(step, 16);
+      };
+      step();
+    });
+    this.pendingG.alpha = 1;
+    const result = await this.sim.spawn(encodeStrokes(strokes), this.hooks.getOverride());
+    this.glyphLayer.removeChildren().forEach((c) => c.destroy());
+    if (result.ok) {
+      this.createView(result, strokes);
+      this.pending = this.pending.slice(strokes.length);
+      this.redrawPending();
+      this.emitPending();
+      this.hooks.onReading({ cost: result.cost, recipe: result.recipe }, false);
+      this.hooks.onSpawned(result);
+    } else {
+      this.hooks.onReading(reading, false);
+      this.hooks.onSpawnFailed(result);
+    }
+    this.drying = false;
+  }
+
+  private showGlyphs(r: ReadResult) {
+    const layer = this.glyphLayer;
+    layer.removeChildren().forEach((c) => c.destroy());
+    const style = { fontFamily: "Caveat, 'Segoe Print', cursive", fontSize: 44, fill: 0x8a3b12, fontWeight: "700" as const };
+    if (r.recipe.kind !== "creature") {
+      const xs = this.pending.flatMap((s) => s.pts.map((p) => p.x));
+      const ys = this.pending.flatMap((s) => s.pts.map((p) => p.y));
+      const t = new Text({ text: r.recipe.kind, style });
+      t.anchor.set(0.5, 1);
+      t.position.set((Math.min(...xs) + Math.max(...xs)) / 2, Math.min(...ys) - 16);
+      layer.addChild(t);
+      return;
+    }
+    for (const m of r.recipe.marks) {
+      if (m.kind === "body") continue;
+      const t = new Text({ text: m.kind, style: { ...style, fontSize: 34 } });
+      t.anchor.set(0.5, m.kind === "leg" ? 0 : 1);
+      t.position.set(m.tip[0], m.tip[1] + (m.kind === "leg" ? 10 : -10));
+      layer.addChild(t);
+    }
+  }
+
+  private createView(r: Extract<SpawnResult, { ok: true }>, strokes: PendingStroke[]) {
+    const [ox, oy] = r.origin;
+    const root = new Container();
+    const local = (s: PendingStroke) => s.disp.map((p) => ({ x: p.x - ox, y: p.y - oy }));
+    const view: View = {
+      id: r.id,
+      kind: r.recipe.kind,
+      ink: strokes[0]?.ink ?? 0,
+      species: r.recipe.species,
+      root,
+      parts: [],
+      ropeWidth: strokes[0]?.width ?? BASE_WIDTH,
+      hpFrac: 1,
+      top: 0,
+      seen: false,
+      age: 0,
+      dying: 0,
+    };
+    root.position.set(ox, oy);
+    if (r.recipe.kind === "creature") {
+      const order = r.recipe.marks.map((m, i) => ({ m, i })).sort((a, b) => Z[a.m.kind] - Z[b.m.kind] || a.i - b.i);
+      const parts: View["parts"] = new Array(r.recipe.marks.length);
+      for (const { m, i } of order) {
+        const c = new Container();
+        const g = new SmoothGraphics();
+        for (const si of m.strokes) {
+          const s = strokes[si];
+          if (s) drawInk(g, local(s), s.ink, s.width);
+        }
+        const px = m.anchor[0] - ox;
+        const py = m.anchor[1] - oy;
+        c.pivot.set(px, py);
+        c.position.set(px, py);
+        c.addChild(g);
+        root.addChild(c);
+        parts[i] = { c, kind: m.kind };
+      }
+      view.parts = parts;
+      view.hp = new Graphics();
+      this.hudLayer.addChild(view.hp);
+      view.top = root.getLocalBounds().minY;
+    } else if (r.recipe.kind === "rope") {
+      view.rope = new SmoothGraphics();
+      this.entityLayer.addChild(view.rope);
+    } else {
+      const g = new SmoothGraphics();
+      for (const s of strokes) drawInk(g, local(s), s.ink, s.width);
+      root.addChild(g);
+    }
+    this.entityLayer.addChild(root);
+    this.views.set(r.id, view);
+  }
+
+  private clearViews() {
+    for (const v of this.views.values()) this.destroyView(v);
+    this.views.clear();
+    this.fxG.clear();
+  }
+
+  private destroyView(v: View) {
+    v.root.destroy({ children: true });
+    v.rope?.destroy();
+    v.hp?.destroy();
+  }
+
+  newPage(seed: number) {
+    this.pending = [];
+    this.redrawPending();
+    this.sim.init(seed);
+  }
+
+  // ---------------------------------------------------------------- frame
+
+  private tick() {
+    this.frameNo++;
+    const f = this.sim.latest;
+    const t = performance.now() / 1000;
+    if (f && f !== this.lastFrame) {
+      this.lastFrame = f;
+      this.applySnapshot(f.snap, t);
+      this.drawFx(f.heat, f.wet, t);
+      if (this.frameNo % 10 === 0) {
+        this.hooks.onStats({ tick: f.snap[0], hash: f.hash, fps: this.app.ticker.FPS, entities: f.snap[1], ink: f.snap[2] });
+      }
+    }
+    for (const [id, v] of this.views) {
+      if (v.dying > 0) {
+        v.dying -= 0.03;
+        v.root.alpha = Math.max(0, v.dying);
+        if (v.rope) v.rope.alpha = v.root.alpha;
+        if (v.dying <= 0) {
+          this.destroyView(v);
+          this.views.delete(id);
+        }
+      }
+    }
+  }
+
+  private applySnapshot(s: Float32Array, t: number) {
+    const n = s[1];
+    let o = 3;
+    const seen = new Set<number>();
+    for (let k = 0; k < n; k++) {
+      const id = s[o];
+      const x = s[o + 3];
+      const y = s[o + 4];
+      const ang = s[o + 5];
+      const hp = s[o + 6];
+      const flags = s[o + 7];
+      const ne = s[o + 8];
+      const ex = o + 9;
+      o = ex + ne;
+      const v = this.views.get(id);
+      if (!v) continue;
+      seen.add(id);
+      v.seen = true;
+      const burning = (flags & 1) !== 0;
+      if (v.rope) {
+        const pts: Pt[] = [];
+        for (let i = 0; i < ne; i += 2) pts.push({ x: s[ex + i], y: s[ex + i + 1] });
+        v.rope.clear();
+        drawInk(v.rope, pts, v.ink, v.ropeWidth);
+        v.rope.tint = burning ? 0xffa060 : 0xffffff;
+        continue;
+      }
+      v.root.position.set(x, y);
+      if (v.kind === "creature") {
+        v.root.scale.x = flags & 4 ? -1 : 1;
+        for (let i = 0; i < v.parts.length && i < ne; i++) {
+          const p = v.parts[i];
+          if (!p) continue;
+          if (p.kind === "eye") p.c.scale.y = s[ex + i];
+          else p.c.rotation = s[ex + i];
+        }
+        if (v.hp && (hp !== v.hpFrac || hp < 1)) {
+          v.hpFrac = hp;
+          v.hp.clear();
+          if (hp < 1) {
+            v.hp.roundRect(-40, 0, 80, 9, 4).fill({ color: 0x2b2a2e, alpha: 0.2 });
+            v.hp.roundRect(-40, 0, 80 * hp, 9, 4).fill({ color: hp > 0.4 ? 0x2b2a2e : 0xc8372d, alpha: 0.75 });
+          }
+        }
+        v.hp?.position.set(x, y + v.top - 26);
+      } else {
+        v.root.rotation = ang;
+      }
+      v.root.tint = burning ? 0xffb080 : 0xffffff;
+      v.root.alpha = burning ? 0.8 + 0.2 * Math.sin(t * 25 + id) : 1;
+    }
+    for (const v of this.views.values()) {
+      v.age++;
+      if (!seen.has(v.id) && v.dying <= 0 && (v.seen || v.age > 120)) v.dying = 1;
+    }
+  }
+
+  private drawFx(heat: Uint8Array, wet: Uint8Array, t: number) {
+    const g = this.fxG;
+    g.clear();
+    const W = this.info?.gridW ?? 64;
+    for (let i = 0; i < wet.length; i++) {
+      const w = wet[i];
+      if (w < 60) continue;
+      const x = (i % W) * 64 + 32;
+      const y = Math.floor(i / W) * 64 + 32;
+      g.circle(x, y, 22 + (w / 255) * 16).fill({ color: 0x2f63b8, alpha: (w / 255) * 0.07 });
+    }
+    for (let i = 0; i < heat.length; i++) {
+      const h = heat[i];
+      if (h < 30) continue;
+      const x = (i % W) * 64 + 32;
+      const y = Math.floor(i / W) * 64 + 32;
+      const flick = 0.75 + 0.25 * Math.sin(t * 13 + i * 1.7);
+      const r = (14 + (h / 255) * 30) * flick;
+      g.circle(x, y - 6 * flick, r).fill({ color: h > 140 ? 0xffa22e : 0xe8552a, alpha: Math.min(0.6, (h / 255) * 0.75) });
+      if (h > 120) g.circle(x + Math.sin(t * 9 + i) * 8, y - 18 * flick, r * 0.45).fill({ color: 0xffe08a, alpha: 0.6 });
+    }
+  }
+
+  setTool(t: "draw" | "erase") {
+    this.tool = t;
+    this.app.canvas.style.cursor = t === "erase" ? "cell" : "crosshair";
+  }
+
+  pause(p: boolean) {
+    this.sim.pause(p);
+  }
+}
+
+export { KIND_AS_READ };
