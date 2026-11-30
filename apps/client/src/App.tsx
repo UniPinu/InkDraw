@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import nativeGolden from "./wasm/golden.json";
 import { KIND_AS_READ, KIND_CODES, type GameEvent, type KindName, type Recipe } from "./core/protocol";
-import { b64ToBuffer, currentPage, discover, giveTitanStroke, vote, ensureSession, enterDuel, fetchClip, getProfile, health, renameAccount, uploadClip, worldLexicon } from "./core/api";
+import { b64ToBuffer, currentPage, getBook, getStudio, keepCreature, placeOrder, releaseCreature, discover, giveTitanStroke, vote, ensureSession, enterDuel, fetchClip, getProfile, health, renameAccount, uploadClip, worldLexicon } from "./core/api";
 import { Sim } from "./core/sim";
 import { INKS, INK_BY_NAME } from "./core/strokes";
 import { Game } from "./game/Game";
@@ -39,6 +39,7 @@ export default function App() {
   const host = useRef<HTMLDivElement>(null);
   const game = useRef<Game | null>(null);
   const sim = useRef<Sim | null>(null);
+  const lastWire = useRef<ArrayBuffer | null>(null);
   const ui = useUI();
 
   useEffect(() => {
@@ -65,6 +66,7 @@ export default function App() {
       },
       onSpawned: (r, strokes) => {
         haptic();
+        lastWire.current = r.recipe.kind === "creature" ? strokes : null;
         // The world Lexicon decides first discoveries when we're online.
         if (st().session && r.recipe.kind === "creature") {
           void discover(strokes).then((w) => {
@@ -341,6 +343,22 @@ export default function App() {
           {ui.session && (
             <button
               className="ghost"
+              onClick={async () => {
+                if (ui.showStudio) return ui.set({ showStudio: false });
+                const [st, mk] = await Promise.all([getStudio(), getBook(ui.marketInk)]);
+                if ("error" in st) return ui.toast(`Studio: ${st.error}`, "warn");
+                ui.set({ showStudio: true, showPage: false, showCrew: false, showLexicon: false, studio: st, market: "error" in mk ? null : mk });
+                const got = Object.entries(st.collected.ink).filter(([, v]) => v >= 10_000);
+                if (got.length) ui.toast(`While you were away: ${got.map(([k, v]) => `+${(v / 1e6).toFixed(2)} ${k}`).join(", ")}`, "good");
+              }}
+              aria-expanded={ui.showStudio}
+            >
+              Studio
+            </button>
+          )}
+          {ui.session && (
+            <button
+              className="ghost"
               onClick={async () => ui.set({ showPage: !ui.showPage, showCrew: false, showLexicon: false, page: ui.showPage ? ui.page : await currentPage() })}
               aria-expanded={ui.showPage}
             >
@@ -415,9 +433,77 @@ export default function App() {
               </div>
             </>
           ) : (
-            <button className="link" onClick={() => ui.set({ reading: null })}>
-              Dismiss
+            <div className="row-actions">
+              {ui.session && r.kind === "creature" && lastWire.current && (
+                <button
+                  className="ghost"
+                  onClick={async () => {
+                    const st = await keepCreature(lastWire.current!);
+                    if ("error" in st) ui.toast(`Couldn't keep it: ${st.error}`, "warn");
+                    else {
+                      lastWire.current = null;
+                      ui.set({ studio: st });
+                      ui.toast(`${r.species} is in your Studio, making ${r.ink} ink`, "good");
+                    }
+                  }}
+                >
+                  Keep in Studio
+                </button>
+              )}
+              <button className="link" onClick={() => ui.set({ reading: null })}>
+                Dismiss
+              </button>
+            </div>
+          )}
+        </aside>
+      )}
+
+      {ui.showStudio && ui.studio && (
+        <aside className="lexicon" aria-label="Studio">
+          <div className="lex-head">
+            <h2>Studio</h2>
+            <button className="link" onClick={() => ui.set({ showStudio: false })}>
+              Close
             </button>
+          </div>
+          <div className="wallet">
+            {Object.entries(ui.studio.wallet).map(([ink, m]) => (
+              <span key={ink} className="chip">
+                <span className="ink-dot" style={{ background: INK_BY_NAME[ink as keyof typeof INK_BY_NAME].css }} /> {(m / 1e6).toFixed(2)}
+              </span>
+            ))}
+          </div>
+          <p className="muted">
+            Kept creatures make {(ui.studio.ratePerHour / 1e6).toFixed(2)} of their ink an hour while you're away (up to {ui.studio.capHours} h). {ui.studio.kept.length}/
+            {ui.studio.maxKept} kept.
+          </p>
+          <ul>
+            {ui.studio.kept.map((k) => (
+              <li key={k.id}>
+                <span className="ink-dot" style={{ background: INK_BY_NAME[k.ink as keyof typeof INK_BY_NAME]?.css }} />
+                <div className="species">{k.species}</div>
+                <button
+                  className="link"
+                  onClick={async () => {
+                    const st = await releaseCreature(k.id);
+                    if (!("error" in st)) ui.set({ studio: st });
+                  }}
+                >
+                  Release
+                </button>
+              </li>
+            ))}
+            {ui.studio.kept.length === 0 && <p className="muted">Bring a creature to life, then press "Keep in Studio".</p>}
+          </ul>
+          <h2>Market</h2>
+          {ui.market && !ui.market.open ? (
+            <p className="muted">
+              The Market opens at total level {ui.market.opensAt}. You're at {ui.market.yourLevel}: win duels to level up your inks.
+            </p>
+          ) : ui.market ? (
+            <MarketView />
+          ) : (
+            <p className="muted">The Market is unavailable.</p>
           )}
         </aside>
       )}
@@ -772,5 +858,67 @@ function DuelPanel({ onSend, onLeave }: { onSend: () => void; onLeave: () => voi
         </button>
       </div>
     </aside>
+  );
+}
+
+function MarketView() {
+  const ui = useUI();
+  const m = ui.market!;
+  const [price, setPrice] = useState("1");
+  const [qty, setQty] = useState("0.1");
+  const load = async (ink: string) => {
+    const b = await getBook(ink);
+    if (!("error" in b)) ui.set({ market: b, marketInk: ink });
+  };
+  const order = async (side: "buy" | "sell") => {
+    const r = await placeOrder(m.ink, side, Number(price), Number(qty));
+    if ("error" in r) ui.toast(r.error, "warn");
+    else ui.toast(r.remaining === 0 ? "Filled" : `Order placed (${(r.remaining / 1e6).toFixed(3)} waiting)`, "good");
+    await load(m.ink);
+    const st = await getStudio();
+    if (!("error" in st)) ui.set({ studio: st });
+  };
+  return (
+    <div className="market">
+      <div className="seg">
+        {["red", "blue", "green", "white"].map((ink) => (
+          <button key={ink} className={m.ink === ink ? "on" : ""} onClick={() => void load(ink)}>
+            {ink}
+          </button>
+        ))}
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Bids (graphite)</th>
+            <th>Asks (graphite)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {Array.from({ length: Math.max(m.book.buy.length, m.book.sell.length, 1) }, (_, i) => (
+            <tr key={i}>
+              <td>{m.book.buy[i] ? `${(m.book.buy[i].qty / 1e6).toFixed(3)} @ ${(m.book.buy[i].price / 1000).toFixed(3)}` : ""}</td>
+              <td>{m.book.sell[i] ? `${(m.book.sell[i].qty / 1e6).toFixed(3)} @ ${(m.book.sell[i].price / 1000).toFixed(3)}` : ""}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="order">
+        <label>
+          {m.ink}
+          <input value={qty} onChange={(e) => setQty(e.target.value)} inputMode="decimal" aria-label={`Amount of ${m.ink} ink`} />
+        </label>
+        <label>
+          at
+          <input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" aria-label="Graphite per ink" />
+        </label>
+        <button className="ghost" onClick={() => void order("buy")}>
+          Buy
+        </button>
+        <button className="ghost" onClick={() => void order("sell")}>
+          Sell
+        </button>
+      </div>
+    </div>
   );
 }

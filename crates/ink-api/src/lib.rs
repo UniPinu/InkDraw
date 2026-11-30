@@ -9,6 +9,7 @@ pub mod admin;
 pub mod arena;
 pub mod claude;
 pub mod devenv;
+pub mod economy;
 pub mod glicko;
 pub mod identity;
 pub mod lexicon;
@@ -68,12 +69,20 @@ pub fn app(state: Shared) -> Router {
         .route("/v1/pages/{id}/vote", post(liveops::vote))
         .route("/v1/titan/stroke", post(liveops::titan_stroke))
         .route("/v1/admin/drafts", get(liveops::drafts))
+        .route("/v1/admin/reconcile", get(economy::reconcile))
+        .route("/v1/studio", get(economy::studio))
+        .route("/v1/studio/keep", post(economy::keep))
+        .route("/v1/studio/kept/{id}", axum::routing::delete(economy::release))
+        .route("/v1/market/{ink}", get(economy::book))
+        .route("/v1/market/orders", post(economy::place))
+        .route("/v1/market/orders/{id}", axum::routing::delete(economy::cancel))
         .route("/v1/admin/pages/{id}", post(liveops::decide_page))
         .route("/v1/admin/chronicles/{id}", post(liveops::decide_chronicle))
         .layer(CorsLayer::permissive())
         .with_state(state)
 }
 
+#[derive(Debug)]
 pub struct ApiError(pub StatusCode, pub String);
 
 impl IntoResponse for ApiError {

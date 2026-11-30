@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { CurrentPage, DuelResponse, Profile, WorldSpecies } from "./core/api";
+import type { Book, CurrentPage, DuelResponse, Profile, Studio, WorldSpecies } from "./core/api";
 import type { DuelOutcome, InitInfo, InkName, KindName, ReadResult } from "./core/protocol";
 
 export interface LexEntry {
@@ -91,6 +91,10 @@ interface UI {
   world: WorldSpecies[] | null;
   lexTab: "mine" | "world";
   showPage: boolean;
+  showStudio: boolean;
+  studio: Studio | null;
+  market: Book | null;
+  marketInk: string;
   page: CurrentPage | null;
   clip: { id: string } | null;
   showCrew: boolean;
@@ -129,6 +133,10 @@ export const useUI = create<UI>((set, get) => ({
   world: null,
   lexTab: "mine",
   showPage: false,
+  showStudio: false,
+  studio: null,
+  market: null,
+  marketInk: "red",
   page: null,
   clip: null,
   showCrew: false,

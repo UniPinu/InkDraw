@@ -677,3 +677,49 @@ html.overlay #root {
   background: var(--ink);
   color: var(--paper);
 }
+
+.row-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.wallet {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 8px;
+}
+.wallet .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.wallet .ink-dot {
+  width: 12px;
+  height: 12px;
+}
+.lexicon li .link {
+  margin-left: auto;
+}
+.market table {
+  width: 100%;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  margin: 8px 0;
+}
+.market .order {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  font-size: 13px;
+}
+.market .order input {
+  width: 70px;
+  font: inherit;
+  padding: 4px 6px;
+  border: 1.5px solid var(--ink);
+  border-radius: 6px;
+}

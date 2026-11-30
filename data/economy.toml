@@ -1,0 +1,13 @@
+# Economy settings. Compiled into the core like the balance files, but not
+# part of BALANCE_HASH: they never affect a simulation, so replays survive changes.
+
+[studio]
+# Kept creatures produce their own ink while the player is away. Growth is
+# computed at login from elapsed time; nothing ticks on the server.
+rate_per_hour = 250_000           # micro-ink per kept creature per hour
+cap_hours = 12                    # growth stops after this long away
+max_kept = 12                     # gallery size
+
+[market]
+min_total_level = 150             # the Market opens at this total level (sum over inks)
+max_orders_per_minute = 10        # velocity limit against bots

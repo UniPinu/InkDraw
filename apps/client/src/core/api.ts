@@ -267,3 +267,58 @@ export async function giveTitanStroke(stroke: ArrayBuffer): Promise<string> {
   const v = await r.json().catch(() => ({}));
   return r.ok ? `Given! ${v.strokesThisWeek} strokes in this week's Titan so far.` : (v.error ?? "not accepted");
 }
+
+// ---------------------------------------------------------------- economy
+
+export type Wallet = Record<"graphite" | "red" | "blue" | "green" | "white", number>;
+
+export interface Studio {
+  kept: { id: number; hash: string; species: string; ink: string }[];
+  maxKept: number;
+  ratePerHour: number;
+  capHours: number;
+  collected: { seconds: number; ink: Record<string, number> };
+  wallet: Wallet;
+}
+
+export interface Book {
+  ink: string;
+  book: { buy: { price: number; qty: number }[]; sell: { price: number; qty: number }[] };
+  trades: { price: number; qty: number; at: string }[];
+  open: boolean;
+  yourLevel: number;
+  opensAt: number;
+  wallet: Wallet;
+}
+
+async function jsonOrError<T>(r: Response | null): Promise<T | { error: string }> {
+  if (!r) return { error: "offline" };
+  const v = await r.json().catch(() => ({ error: "bad response" }));
+  return r.ok ? (v as T) : { error: v.error ?? `HTTP ${r.status}` };
+}
+
+export async function getStudio() {
+  return jsonOrError<Studio>(await withTimeout(5000, (signal) => authed("/v1/studio", { signal })));
+}
+
+export async function keepCreature(strokes: ArrayBuffer) {
+  return jsonOrError<Studio>(
+    await withTimeout(8000, (signal) => authed("/v1/studio/keep", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ strokes: bufferToB64(strokes) }), signal })),
+  );
+}
+
+export async function releaseCreature(id: number) {
+  return jsonOrError<Studio>(await withTimeout(5000, (signal) => authed(`/v1/studio/kept/${id}`, { method: "DELETE", signal })));
+}
+
+export async function getBook(ink: string) {
+  return jsonOrError<Book>(await withTimeout(5000, (signal) => authed(`/v1/market/${ink}`, { signal })));
+}
+
+/** price: graphite per whole ink; qty: whole inks (to 0.001). */
+export async function placeOrder(ink: string, side: "buy" | "sell", price: number, qty: number) {
+  const body = { ink, side, price: Math.round(price * 1000), qty: Math.round(qty * 1000) * 1000 };
+  return jsonOrError<{ order: number; remaining: number; fills: unknown[] }>(
+    await withTimeout(5000, (signal) => authed("/v1/market/orders", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal })),
+  );
+}
