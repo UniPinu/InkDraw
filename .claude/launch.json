@@ -26,6 +26,20 @@
       "env": {
         "DATABASE_URL": "postgres://inkwild@127.0.0.1:54329/inkwild"
       }
+    },
+    {
+      "name": "ink-room",
+      "runtimeExecutable": "cargo",
+      "runtimeArgs": [
+        "run",
+        "-q",
+        "-p",
+        "ink-room"
+      ],
+      "port": 8788,
+      "env": {
+        "INK_API_URL": "http://localhost:8787"
+      }
     }
   ]
 }

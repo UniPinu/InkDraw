@@ -6,6 +6,8 @@ import { KIND_AS_READ, type GameEvent, type InitInfo, type MarkName, type ReadRe
 import type { Sim } from "../core/sim";
 import { MAX_POINTS, MAX_STROKES, OneEuro, WORLD_H, WORLD_W, encodeStrokes, quantize, strokeCost, type Pt, type Stroke } from "../core/strokes";
 import { b64ToBuffer, readDrawing, type ApiReadResult } from "../core/api";
+import { RoomClient, type RoomHandlers } from "../net/room";
+import { decodeStrokes } from "../net/proto";
 import { drawInk } from "./ink";
 import { paperTexture } from "./paper";
 
@@ -78,6 +80,11 @@ export class Game {
   private destroyed = false;
   ink = 0;
   tool: "draw" | "erase" = "draw";
+  /** Set while playing in a shared room; null when playing solo offline. */
+  room: RoomClient | null = null;
+  private roomInk = 0;
+  /** My placements waiting for their Spawn, so I can render my smoothed strokes. */
+  private myPlacements: PendingStroke[][] = [];
 
   constructor(
     private host: HTMLElement,
@@ -114,8 +121,13 @@ export class Game {
 
     this.sim.onReady = (info) => {
       this.info = info;
+      // In a room the page comes from the server; the solo page stays hidden.
+      if (this.room) {
+        this.hooks.onReady(info);
+        return;
+      }
       this.clearViews();
-      this.drawTerrain(info.terrain);
+      this.drawTerrain(info.terrain, info.seed);
       this.hooks.onReady(info);
       this.emitPending();
     };
@@ -143,13 +155,13 @@ export class Game {
 
   // ---------------------------------------------------------------- terrain
 
-  private drawTerrain(t: [number, number][]) {
+  private drawTerrain(t: [number, number][], seed: number) {
     const g = this.terrainG;
     g.clear();
     const ground = t.slice(1, -1).map(([x, y]) => ({ x, y }));
     // Distant hills, faint, for depth.
     const far: Pt[] = [];
-    for (let x = 0; x <= WORLD_W; x += 64) far.push({ x, y: 1560 + Math.sin(x / 520 + this.info!.seed) * 70 + Math.sin(x / 170) * 18 });
+    for (let x = 0; x <= WORLD_W; x += 64) far.push({ x, y: 1560 + Math.sin(x / 520 + seed) * 70 + Math.sin(x / 170) * 18 });
     drawInk(g, far, 0, 5, 0.18);
     // Ground body and hatching.
     g.poly([...ground.flatMap((p) => [p.x, p.y]), WORLD_W, WORLD_H, 0, WORLD_H]).fill({ color: 0xe4dac4, alpha: 0.9 });
@@ -181,7 +193,8 @@ export class Game {
       if (e.pointerType === "mouse" && e.button !== 0) return;
       const p = this.toWorld(e);
       if (this.tool === "erase") {
-        void this.sim.erase(p.x, p.y);
+        if (this.room) this.room.erase(p.x, p.y);
+        else void this.sim.erase(p.x, p.y);
         return;
       }
       if (this.drying || this.activePointer !== null) return;
@@ -294,6 +307,7 @@ export class Game {
     const strokes = this.pending.slice();
     // 1. On-device guess, at once.
     const reading = await this.sim.read(encodeStrokes(strokes));
+    this.lastReading = reading;
     this.hooks.onReading(reading, true, "on-device");
     if (reading) this.showGlyphs(reading);
     // 2. The Reader service confirms while the ink dries (offline: skipped).
@@ -304,6 +318,7 @@ export class Game {
       settled = true;
       server = r;
       if (r && !r.blocked && !this.destroyed) {
+        this.lastReading = { cost: reading?.cost ?? 0, recipe: r.recipe };
         this.hooks.onReading({ cost: reading?.cost ?? 0, recipe: r.recipe }, true, r.source, r.needsChoice);
         this.showGlyphs({ cost: reading?.cost ?? 0, recipe: r.recipe });
       }
@@ -338,6 +353,24 @@ export class Game {
       return;
     }
     const override = this.hooks.getOverride();
+    if (this.room) {
+      // Shared room: the room fetches the recipe from the Reader itself and
+      // spawns the drawing for everyone; my Spawn arrives before my result.
+      this.myPlacements.push(strokes);
+      const res = await this.room.place(encodeStrokes(strokes), override);
+      if (res.ok) {
+        this.pending = this.pending.slice(strokes.length);
+        this.redrawPending();
+        this.emitPending();
+        this.hooks.onReading(this.lastReading, false, sr ? sr.source : "on-device");
+      } else {
+        this.myPlacements = this.myPlacements.filter((p) => p !== strokes);
+        this.hooks.onReading(reading, false);
+        this.hooks.onSpawnFailed({ ok: false, error: res.error, have: res.ink });
+      }
+      this.drying = false;
+      return;
+    }
     const result =
       sr && override === KIND_AS_READ
         ? await this.sim.spawnRecipe(encodeStrokes(strokes), b64ToBuffer(sr.recipeBin))
@@ -378,7 +411,9 @@ export class Game {
     }
   }
 
-  private createView(r: Extract<SpawnResult, { ok: true }>, strokes: PendingStroke[]) {
+  private lastReading: ReadResult | null = null;
+
+  private createView(r: Pick<Extract<SpawnResult, { ok: true }>, "id" | "origin" | "recipe">, strokes: PendingStroke[]) {
     const [ox, oy] = r.origin;
     const root = new Container();
     const local = (s: PendingStroke) => s.disp.map((p) => ({ x: p.x - ox, y: p.y - oy }));
@@ -444,23 +479,73 @@ export class Game {
   }
 
   newPage(seed: number) {
+    this.leaveRoom(false);
     this.pending = [];
     this.redrawPending();
     this.sim.init(seed);
+  }
+
+  // ---------------------------------------------------------------- rooms
+
+  /** Join a shared room ("new" creates one). The solo page pauses meanwhile. */
+  joinRoom(code: string, name: string, h: Pick<RoomHandlers, "onWelcome" | "onPlayers" | "onClosed">) {
+    this.leaveRoom(false);
+    this.sim.pause(true);
+    this.clearViews();
+    this.pending = [];
+    this.redrawPending();
+    this.emitPending();
+    this.room = new RoomClient(code, name, {
+      onWelcome: (w) => {
+        this.clearViews();
+        this.myPlacements = [];
+        this.drawTerrain(w.terrain, w.seed);
+        h.onWelcome(w);
+      },
+      onSpawn: (m) => {
+        const recipe = JSON.parse(m.recipeJson);
+        const mine = m.player === this.room?.player ? this.myPlacements.shift() : undefined;
+        const strokes: PendingStroke[] = mine ?? decodeStrokes(m.strokes).map((s) => ({ ...s, disp: s.pts, width: BASE_WIDTH }));
+        if (this.views.has(m.id)) return;
+        this.createView({ id: m.id, origin: m.origin, recipe }, strokes);
+        if (mine) this.hooks.onSpawned({ ok: true, id: m.id, cost: 0, origin: m.origin, recipe });
+      },
+      onPlayers: h.onPlayers,
+      onInk: (micro) => {
+        this.roomInk = micro;
+      },
+      onEvents: (json) => {
+        const ev = JSON.parse(json) as GameEvent[];
+        this.hooks.onEvents(ev.map((e) => ({ ...e, name: this.views.get((e as { id?: number }).id ?? -1)?.species })));
+      },
+      onClosed: (reason) => h.onClosed(reason),
+    });
+  }
+
+  /** Back to the solo offline page. */
+  leaveRoom(restore = true) {
+    if (!this.room) return;
+    this.room.close();
+    this.room = null;
+    this.myPlacements = [];
+    this.clearViews();
+    this.sim.pause(false);
+    if (restore && this.info) this.sim.init(this.info.seed);
   }
 
   // ---------------------------------------------------------------- frame
 
   private tick() {
     this.frameNo++;
-    const f = this.sim.latest;
+    const f = this.room ? this.room.frame() : this.sim.latest;
     const t = performance.now() / 1000;
     if (f && f !== this.lastFrame) {
       this.lastFrame = f;
       this.applySnapshot(f.snap, t);
       this.drawFx(f.heat, f.wet, t);
       if (this.frameNo % 10 === 0) {
-        this.hooks.onStats({ tick: f.snap[0], hash: f.hash, fps: this.app.ticker.FPS, entities: f.snap[1], ink: f.snap[2] });
+        const ink = this.room ? this.roomInk / 1_000_000 : f.snap[2];
+        this.hooks.onStats({ tick: Math.round(f.snap[0]), hash: f.hash, fps: this.app.ticker.FPS, entities: f.snap[1], ink });
       }
     }
     for (const [id, v] of this.views) {

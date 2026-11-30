@@ -528,3 +528,48 @@ kbd {
   font-weight: 600;
   color: var(--accent);
 }
+
+.crew .field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 10px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.crew input {
+  font: inherit;
+  font-size: 14px;
+  padding: 6px 10px;
+  border: 1.5px solid var(--ink);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  min-width: 0;
+}
+.primary.small {
+  font-size: 18px;
+  padding: 7px 14px;
+  width: 100%;
+}
+.crew .join,
+.crew .invite {
+  display: flex;
+  gap: 6px;
+  margin: 10px 0;
+}
+.crew .join input,
+.crew .invite input {
+  flex: 1;
+}
+.dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid var(--ink);
+  background: transparent;
+}
+.dot.on {
+  background: var(--good);
+}

@@ -5,7 +5,8 @@ import { health } from "./core/api";
 import { Sim } from "./core/sim";
 import { INKS, INK_BY_NAME } from "./core/strokes";
 import { Game } from "./game/Game";
-import { useUI } from "./store";
+import { saveName, useUI } from "./store";
+import { ROOM_URL } from "./net/room";
 
 const MICRO = 1_000_000;
 const fmtInk = (micro: number) => (micro / MICRO).toFixed(1);
@@ -89,6 +90,8 @@ export default function App() {
       const seed = pageSeed();
       s.init(seed);
       g.setTool("draw");
+      const room = new URLSearchParams(location.search).get("room");
+      if (room) joinCrew(room);
     });
     const vis = () => s.pause(document.hidden);
     document.addEventListener("visibilitychange", vis);
@@ -155,6 +158,37 @@ export default function App() {
     ui.set({ golden: { ...r, ok: r.hash === nativeGolden.hash } });
   }
 
+  function joinCrew(code: string) {
+    const g = game.current;
+    if (!g || !ROOM_URL) {
+      useUI.getState().toast("Crew rooms aren't available here", "warn");
+      return;
+    }
+    const st = useUI.getState;
+    st().set({ crew: { code: code.toUpperCase(), me: -1, status: "connecting", players: [] }, showCrew: true, reading: null });
+    g.joinRoom(code, st().playerName, {
+      onWelcome: (w) => {
+        history.replaceState(null, "", `?room=${w.room}`);
+        st().set({ crew: { code: w.room, me: w.player, status: "in", players: st().crew?.players ?? [] } });
+        st().toast(`Joined crew room ${w.room}`, "good");
+      },
+      onPlayers: (players) => {
+        const c = st().crew;
+        if (c) st().set({ crew: { ...c, players } });
+      },
+      onClosed: (reason) => {
+        const c = st().crew;
+        if (c) st().set({ crew: { ...c, status: "closed", error: reason } });
+      },
+    });
+  }
+
+  function leaveCrew() {
+    game.current?.leaveRoom();
+    history.replaceState(null, "", location.pathname);
+    ui.set({ crew: null });
+  }
+
   function newPage() {
     const seed = (Math.random() * 2 ** 31) >>> 0;
     history.replaceState(null, "", `?page=${seed.toString(36)}`);
@@ -198,12 +232,17 @@ export default function App() {
           </div>
         </div>
         <div className="top-actions">
-          <button className="ghost" onClick={() => ui.set({ showLexicon: !ui.showLexicon })} aria-expanded={ui.showLexicon}>
+          <button className="ghost" onClick={() => ui.set({ showLexicon: !ui.showLexicon, showCrew: false })} aria-expanded={ui.showLexicon}>
             Lexicon <span className="pill">{ui.lexicon.length}</span>
           </button>
-          <button className="ghost" onClick={newPage}>
-            New page
+          <button className="ghost" onClick={() => ui.set({ showCrew: !ui.showCrew, showLexicon: false })} aria-expanded={ui.showCrew}>
+            Crew {ui.crew?.status === "in" && <span className="pill">{ui.crew.players.filter((p) => p.connected).length}</span>}
           </button>
+          {!ui.crew && (
+            <button className="ghost" onClick={newPage}>
+              New page
+            </button>
+          )}
         </div>
       </header>
 
@@ -259,6 +298,87 @@ export default function App() {
             <button className="link" onClick={() => ui.set({ reading: null })}>
               Dismiss
             </button>
+          )}
+        </aside>
+      )}
+
+      {ui.showCrew && (
+        <aside className="lexicon crew" aria-label="Crew">
+          <div className="lex-head">
+            <h2>Crew</h2>
+            <button className="link" onClick={() => ui.set({ showCrew: false })}>
+              Close
+            </button>
+          </div>
+          {!ui.crew ? (
+            <>
+              <p className="muted">Draw together: up to four players on one page. Everyone sees every drawing come alive.</p>
+              <label className="field">
+                <span>Your name</span>
+                <input
+                  value={ui.playerName}
+                  maxLength={24}
+                  onChange={(e) => {
+                    ui.set({ playerName: e.target.value });
+                    saveName(e.target.value);
+                  }}
+                />
+              </label>
+              <button className="primary small" onClick={() => joinCrew("new")}>
+                Start a crew room
+              </button>
+              <form
+                className="join"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const code = (new FormData(e.currentTarget).get("code") as string).trim();
+                  if (code) joinCrew(code);
+                }}
+              >
+                <input name="code" placeholder="Room code" maxLength={8} aria-label="Room code" />
+                <button className="ghost">Join</button>
+              </form>
+            </>
+          ) : (
+            <>
+              <div className="muted">
+                Room <b>{ui.crew.code}</b> ·{" "}
+                {ui.crew.status === "connecting" ? "connecting…" : ui.crew.status === "in" ? "connected" : `disconnected (${ui.crew.error})`}
+              </div>
+              {ui.crew.status === "in" && (
+                <div className="invite">
+                  <input readOnly value={`${location.origin}${location.pathname}?room=${ui.crew.code}`} aria-label="Invite link" onFocus={(e) => e.target.select()} />
+                  <button
+                    className="ghost"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(`${location.origin}${location.pathname}?room=${ui.crew!.code}`);
+                      ui.toast("Invite link copied", "good");
+                    }}
+                  >
+                    Copy
+                  </button>
+                </div>
+              )}
+              <ul>
+                {ui.crew.players.map((p) => (
+                  <li key={p.id}>
+                    <span className={`dot ${p.connected ? "on" : ""}`} aria-label={p.connected ? "connected" : "reconnecting"} />
+                    <div className="species">
+                      {p.name}
+                      {p.id === ui.crew!.me ? " (you)" : ""}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              {ui.crew.status === "closed" && (
+                <button className="ghost" onClick={() => joinCrew(ui.crew!.code)}>
+                  Reconnect
+                </button>
+              )}
+              <button className="link" onClick={leaveCrew}>
+                Leave room and draw alone
+              </button>
+            </>
           )}
         </aside>
       )}

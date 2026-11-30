@@ -164,6 +164,8 @@ pub struct Entity {
     /// Spawn origin in world units: strokes are rendered relative to it.
     pub origin: (f32, f32),
     pub cost: u64,
+    /// Player who drew it (0 in single-player).
+    pub owner: u8,
     pub creature: Option<Creature>,
 }
 
@@ -194,6 +196,8 @@ pub struct World {
     pub terrain: Vec<(f32, f32)>,
     pub ground: RigidBodyHandle,
     pub ink: u64,
+    /// Per-player ink in shared rooms (empty in single-player, where `ink` is used).
+    pub ledgers: BTreeMap<u8, u64>,
     pub events: Vec<String>,
 }
 
@@ -223,6 +227,7 @@ impl World {
             terrain,
             ground,
             ink: ECONOMY_PAGE_BUDGET as u64,
+            ledgers: BTreeMap::new(),
             events: Vec::new(),
         }
     }
@@ -239,17 +244,7 @@ impl World {
         }
         let mut recipe = read(&strokes);
         if let Some(k) = kind_override {
-            let valid = match k {
-                Kind::Creature | Kind::Boulder => recipe.body().is_some(),
-                Kind::Rope => strokes.len() == 1,
-                Kind::Rigid => true,
-            };
-            if valid {
-                recipe.kind = k;
-                if k == Kind::Rigid || k == Kind::Rope {
-                    recipe.marks.clear();
-                }
-            }
+            recipe = apply_override(recipe, k, strokes.len());
         }
         self.spawn_recipe(strokes, recipe)
     }
@@ -258,6 +253,20 @@ impl World {
     /// vision Reader). Client and server both run this on the same strokes and
     /// recipe, so everyone sees the same creature.
     pub fn spawn_recipe(&mut self, strokes: Vec<Stroke>, recipe: Recipe) -> Result<SpawnInfo, SpawnError> {
+        self.spawn_recipe_as(None, strokes, recipe)
+    }
+
+    /// Ink left for a player (`None`: the single-player pool).
+    pub fn ink_of(&self, owner: Option<u8>) -> u64 {
+        match owner {
+            None => self.ink,
+            Some(p) => self.ledgers.get(&p).copied().unwrap_or(ECONOMY_PAGE_BUDGET as u64),
+        }
+    }
+
+    /// Place a drawing on behalf of a player in a shared room, charged to
+    /// that player's own ink.
+    pub fn spawn_recipe_as(&mut self, owner: Option<u8>, strokes: Vec<Stroke>, recipe: Recipe) -> Result<SpawnInfo, SpawnError> {
         if strokes.is_empty() {
             return Err(SpawnError::Empty);
         }
@@ -268,10 +277,16 @@ impl World {
         if cost > ECONOMY_CANVAS_CAP as u64 {
             return Err(SpawnError::OverCanvasCap { need: cost, cap: ECONOMY_CANVAS_CAP as u64 });
         }
-        if cost > self.ink {
-            return Err(SpawnError::NotEnoughInk { need: cost, have: self.ink });
+        let have = self.ink_of(owner);
+        if cost > have {
+            return Err(SpawnError::NotEnoughInk { need: cost, have });
         }
-        self.ink -= cost;
+        match owner {
+            None => self.ink -= cost,
+            Some(p) => {
+                self.ledgers.insert(p, have - cost);
+            }
+        }
         let id = self.next_id;
         self.next_id += 1;
         let ent = match recipe.kind {
@@ -280,6 +295,8 @@ impl World {
             Kind::Boulder => self.build_rigid(id, &strokes, recipe, cost, true),
             Kind::Rope => self.build_rope(id, &strokes, recipe, cost),
         };
+        let mut ent = ent;
+        ent.owner = owner.unwrap_or(0);
         let origin = ent.origin;
         self.events.push(format!(
             "{{\"type\":\"spawn\",\"id\":{id},\"kind\":\"{}\",\"species\":\"{}\",\"signature\":\"{:016x}\"}}",
@@ -308,6 +325,7 @@ impl World {
             half,
             origin,
             cost,
+            owner: 0,
             creature: None,
         }
     }
@@ -498,8 +516,16 @@ impl World {
 
     /// Remove the drawing under a point (world units). Returns its id.
     pub fn erase_at(&mut self, x: f32, y: f32) -> Option<u32> {
+        self.erase_at_as(None, x, y)
+    }
+
+    /// Erase in a shared room: players may only erase their own drawings.
+    pub fn erase_at_as(&mut self, owner: Option<u8>, x: f32, y: f32) -> Option<u32> {
         let p = Vector::new(x / U, y / U);
-        let pred = |_h: ColliderHandle, c: &Collider| c.user_data != 0;
+        let owners: BTreeMap<u32, u8> = self.entities.iter().map(|(id, e)| (*id, e.owner)).collect();
+        let pred = |_h: ColliderHandle, c: &Collider| {
+            c.user_data != 0 && owner.is_none_or(|o| owners.get(&(c.user_data as u32)) == Some(&o))
+        };
         let filter = QueryFilter::default().predicate(&pred);
         let id = self.phys.project_point(p, 0.4, true, filter).and_then(|(ch, _)| self.phys.colliders.get(ch)).map(|c| c.user_data as u32)?;
         self.remove(id, "erased");
@@ -523,6 +549,9 @@ impl World {
     pub fn step(&mut self) {
         self.tick += 1;
         self.ink = (self.ink + ECONOMY_REFILL_PER_TICK as u64).min(ECONOMY_PAGE_BUDGET as u64);
+        for v in self.ledgers.values_mut() {
+            *v = (*v + ECONOMY_REFILL_PER_TICK as u64).min(ECONOMY_PAGE_BUDGET as u64);
+        }
         self.think_and_move();
         self.bites();
         if self.tick % 4 == 0 {
@@ -892,6 +921,10 @@ impl World {
         h.u32(self.tick);
         h.u64(self.rng.0);
         h.u64(self.ink);
+        for (p, v) in &self.ledgers {
+            h.byte(*p);
+            h.u64(*v);
+        }
         for e in self.entities.values() {
             h.u32(e.id);
             h.u32(e.hp as u32);
@@ -976,6 +1009,23 @@ impl World {
     pub fn drain_events(&mut self) -> Vec<String> {
         std::mem::take(&mut self.events)
     }
+}
+
+/// The player's one-tap correction of a reading. Invalid corrections (a rope
+/// from several strokes, a creature without a body) leave the reading as is.
+pub fn apply_override(mut recipe: Recipe, k: Kind, n_strokes: usize) -> Recipe {
+    let valid = match k {
+        Kind::Creature | Kind::Boulder => recipe.body().is_some(),
+        Kind::Rope => n_strokes == 1,
+        Kind::Rigid => true,
+    };
+    if valid {
+        recipe.kind = k;
+        if k == Kind::Rigid || k == Kind::Rope {
+            recipe.marks.clear();
+        }
+    }
+    recipe
 }
 
 fn dist(a: (f32, f32), b: (f32, f32)) -> f32 {

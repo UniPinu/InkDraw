@@ -18,6 +18,35 @@ export interface Toast {
 }
 
 const LEX_KEY = "inkwild.lexicon.v1";
+const NAME_KEY = "inkwild.name";
+
+export interface Crew {
+  code: string;
+  me: number;
+  status: "connecting" | "in" | "closed";
+  players: { id: number; name: string; connected: boolean }[];
+  error?: string;
+}
+
+function loadName(): string {
+  try {
+    const n = localStorage.getItem(NAME_KEY);
+    if (n) return n;
+  } catch {
+    /* storage blocked */
+  }
+  const name = `Inker ${Math.floor(1000 + Math.random() * 9000)}`;
+  saveName(name);
+  return name;
+}
+
+export function saveName(n: string) {
+  try {
+    localStorage.setItem(NAME_KEY, n);
+  } catch {
+    /* storage blocked */
+  }
+}
 
 function loadLexicon(): LexEntry[] {
   try {
@@ -47,6 +76,9 @@ interface UI {
   readingSource: string;
   needsChoice: boolean;
   api: { online: boolean; reader: string; model: string | null } | null;
+  crew: Crew | null;
+  showCrew: boolean;
+  playerName: string;
   drying: boolean;
   dryProgress: number;
   override: KindName | null;
@@ -74,6 +106,9 @@ export const useUI = create<UI>((set, get) => ({
   readingSource: "on-device",
   needsChoice: false,
   api: null,
+  crew: null,
+  showCrew: false,
+  playerName: loadName(),
   drying: false,
   dryProgress: 0,
   override: null,

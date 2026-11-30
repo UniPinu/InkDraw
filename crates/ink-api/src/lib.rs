@@ -13,7 +13,7 @@ pub mod vision;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -42,6 +42,7 @@ pub fn app(state: Shared) -> Router {
     Router::new()
         .route("/v1/health", get(health))
         .route("/v1/read", post(read_drawing))
+        .route("/v1/recipes/{hash}", get(recipe_by_hash))
         .route("/v1/admin/reviews", get(reviews))
         .layer(CorsLayer::permissive())
         .with_state(state)
@@ -180,4 +181,19 @@ async fn read_drawing(State(s): State<Shared>, body: Bytes) -> Result<Json<Value
 async fn reviews(State(s): State<Shared>) -> Result<Json<Value>, ApiError> {
     let open = s.store.open_reviews().await?;
     Ok(Json(json!(open.iter().map(|(id, hash, reason)| json!({ "id": id, "hash": format!("{hash:016x}"), "reason": reason })).collect::<Vec<_>>())))
+}
+
+/// GET /v1/recipes/{hash} — the best stored recipe for a drawing, as binary.
+/// Rooms use this so a player can't place a recipe the Reader never produced.
+async fn recipe_by_hash(State(s): State<Shared>, Path(hash): Path<String>) -> Result<Response, ApiError> {
+    let hash = u64::from_str_radix(&hash, 16).map_err(|_| bad("hash must be 16 hex digits"))?;
+    if s.store.get_guardian(hash).await?.is_some_and(|g| g.verdict == "block") {
+        return Err(ApiError(StatusCode::FORBIDDEN, "blocked".into()));
+    }
+    for v in [VISION_READER_VERSION, READER_VERSION] {
+        if let Some(r) = s.store.get_recipe(hash, v).await? {
+            return Ok(([("content-type", "application/octet-stream")], r.recipe).into_response());
+        }
+    }
+    Err(ApiError(StatusCode::NOT_FOUND, "no recipe for this drawing".into()))
 }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ink-geom", "crates/ink-reader", "crates/ink-core", "crates/ink-wasm", "crates/ink-sim", "crates/ink-api"]
+members = ["crates/ink-geom", "crates/ink-reader", "crates/ink-core", "crates/ink-wasm", "crates/ink-sim", "crates/ink-api", "crates/ink-proto", "crates/ink-room"]
 
 [workspace.package]
 version = "0.1.0"
