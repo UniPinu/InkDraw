@@ -29,7 +29,7 @@ jobs:
     env:
       DATABASE_URL: postgres://inkwild@localhost:5432/inkwild
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -43,16 +43,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-14]
+        os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: pnpm
@@ -71,13 +71,13 @@ jobs:
     name: Client, admin and budgets
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: pnpm
@@ -88,16 +88,18 @@ jobs:
       - name: Steam shell smoke test
         run: |
           node apps/shell-steam/node_modules/electron/install.js
-          xvfb-run --auto-servernum pnpm --filter @inkwild/shell-steam smoke
+          # Ubuntu 24.04 runners block the user namespaces Chromium's sandbox
+          # needs; the sandbox stays on in the shipped app.
+          xvfb-run --auto-servernum pnpm --filter @inkwild/shell-steam exec electron . --smoke --no-sandbox
 
   supply-chain:
     name: Supply chain
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: EmbarkStudios/cargo-deny-action@v2
       - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
       - run: pnpm install --frozen-lockfile
